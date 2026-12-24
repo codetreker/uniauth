@@ -71,6 +71,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/callback/{provider}", h.callback)
 	mux.HandleFunc("POST /auth/result", h.retrieve)
 	mux.HandleFunc("POST /auth/providers", h.discoverProviders)
+	mux.HandleFunc("POST /auth/native", h.verifyNative)
 }
 
 func (h *Handler) Close() error {
