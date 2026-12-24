@@ -47,6 +47,7 @@ from live upstream verification.
 | R15 | Let eligible products discover current App-allowed, service-configured providers for a matching callback without creating login state. |
 | R16 | Authenticate fully verified Microsoft identities when optional Graph profile or photo enrichment is unavailable, retaining accepted sources and nullable attributes. |
 | R17 | Support public browser clients using S256 PKCE and native callbacks while retaining authenticated confidential handover. |
+| R18 | Verify Google and Microsoft native provider tokens for eligible Apps and return the normalized identity directly. |
 
 ## Architecture
 
@@ -96,13 +97,14 @@ App ownership, serialization, expiry, and single consumption.
 ## Application registry and Console
 
 Each App has a generated ID, name, enabled state, callback URLs, allowed
-providers, and authentication methods. `secret` enables confidential browser
-handover; `pkce` enables public browser handover. The stored `public_native`
-method is reserved for native provider token verification. Provider adapters
-validate native tokens, but the service does not yet expose a native endpoint. Existing Apps and omitted API fields default to
-`secret`; the protected Console App always uses it. The Console UI does not
-expose authentication methods and its settings replacement resets them to
-`secret`.
+providers, and a nonempty set of authentication methods. `secret` enables
+confidential requests, `pkce` enables public browser handover, and `public_native`
+enables public native token verification. Methods may be combined for one App.
+Existing Apps and omitted API fields default to `secret`; the protected Console
+App always uses it. The Console lets owners select methods and saves them with
+App settings. A native-only App can have no callback; browser methods require at
+least one. The [App native login decision](../../.agents/notes/implemented/feature/2026-12-24-app-native-login.md)
+records the combined-method and deployment choices.
 
 Callbacks accept HTTP, HTTPS, and permitted custom schemes without user
 information, fragments, opaque URIs, or reserved `code`, `state`, or `error`
@@ -321,33 +323,44 @@ custom schemes. Callback parameters contain no identity payload or credentials.
 Responses are not cacheable. The [API reference](../reference/api.md) defines
 exact request limits, callback errors, and HTTP statuses.
 
+## Native provider verification
+
+A product can obtain a Google or Microsoft ID token through a provider's native
+SDK and submit it to `POST /auth/native`. An enabled App uses HTTP Basic when it
+has `secret`, or its App ID when it has `public_native`. The provider must be
+configured and allowed by that App. UniAuth verifies the token against the
+configured provider audiences and returns the normalized identity directly; no
+browser transaction or one-time result is created. The product owns nonce
+creation, validation context, user linking, and session policy. GitHub has no
+native verification endpoint. See the [API reference](../reference/api.md#verify-a-native-provider-token)
+for fields, limits, and errors.
+
 ## Product SDKs
 
-Go and JavaScript SDKs implement the product login-and-retrieval protocol. The
-Go SDK also provides `Providers(ctx, redirectURI)` for App-aware configuration
-discovery; JavaScript and other backends can call its HTTP endpoint directly. Their clients build validated authorization URLs, generate random state,
-parse callback parameters against expected state, and issue one authenticated
-result request. They have no administrator helpers, user store, product session,
-or pending-login persistence. A product must atomically validate and consume its
-browser-bound pending state before starting result retrieval.
+Go and JavaScript SDKs support confidential and public browser login, provider
+discovery, and native verification. Clients build authorization URLs, generate
+state and PKCE values, parse callbacks, and issue the appropriate result request.
+They have no administrator helpers, user store, product session, or pending-login
+persistence. A product must atomically validate and consume its browser-bound
+pending state before starting result retrieval.
 
 The Go module is `github.com/codetreker/uniauth/sdk/go`, package `uniauth`, with
 Go 1.27.1 and standard-library dependencies only. The JavaScript package is
 `@codetreker/uniauth`, with ESM output and TypeScript declarations for Node.js 24
 or later and no runtime dependencies. Both reject callback ambiguity and invalid
 origins, require HTTPS for the gateway base origin except explicitly enabled
-loopback HTTP, and accept HTTP or HTTPS product callbacks. They keep Secrets out
-of authorization URLs.
+loopback HTTP, and accept HTTP, HTTPS, and permitted custom-scheme callbacks.
+They keep Secrets out of authorization URLs.
 
-Result retrieval uses HTTP Basic authentication and JSON over a single POST;
-the SDKs do not follow redirects or retry consumption. Typed API errors retain
-HTTP status, machine code, message, and request ID; malformed responses are
+Result retrieval uses HTTP Basic or public App ID and verifier authentication
+over a single JSON POST; the SDKs do not follow redirects or retry consumption.
+Typed API errors retain HTTP status, machine code, message, and request ID; malformed responses are
 protocol errors, and transport causes remain available. A lost, aborted, or
 invalid response may follow successful server consumption and requires a fresh
 login. Default request deadlines are 30 seconds; Go accepts a configured HTTP
-client, and JavaScript accepts a timeout and caller AbortSignal. Go discovery
-uses one context-bound POST without redirects or retries, preserves the exact
-validated callback string, and bounds its response to 16 KiB. A non-null array
+client, and JavaScript accepts a timeout and caller AbortSignal. Discovery uses
+one POST without redirects or retries, preserves the exact validated callback
+string, and bounds its response to 16 KiB. A non-null array
 of unique known providers is required; an empty array is valid. Discovery API
 and protocol failures use the existing typed errors without inventing an empty
 provider list.
