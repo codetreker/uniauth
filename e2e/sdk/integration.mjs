@@ -175,8 +175,8 @@ for (const activeClient of [client, publicClient]) {
   identityMatches(
     await activeClient.verifyNative({
       provider: "google",
-      idToken: "fixture-native-token",
-      nonce: "fixture-nonce",
+      idToken: "native-token",
+      nonce: "native-nonce",
     }),
   );
   await assert.rejects(

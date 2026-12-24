@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -28,15 +29,34 @@ func validateBaseURL(raw string, allowLoopbackHTTP bool) (*url.URL, error) {
 }
 
 func validateRedirectURI(raw string) error {
-	if !validValue(raw, 2048) {
+	if !validValue(raw, 2048) || strings.IndexFunc(raw, unicode.IsControl) >= 0 {
 		return errors.New("uniauth: callback URL requires 1 to 2048 UTF-8 bytes")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.Opaque != "" || u.User != nil || strings.Contains(raw, "#") {
-		return errors.New("uniauth: callback URL requires a host and excludes credentials and fragments")
+	if err != nil || u.Opaque != "" || u.User != nil || strings.Contains(raw, "#") {
+		return errors.New("uniauth: callback URL excludes opaque URLs, credentials and fragments")
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return errors.New("uniauth: callback URL requires HTTP or HTTPS")
+	if u.Scheme == "http" || u.Scheme == "https" {
+		if u.Hostname() == "" {
+			return errors.New("uniauth: HTTP callback URL requires a host")
+		}
+	} else {
+		scheme, _, found := strings.Cut(raw, ":")
+		if !found || scheme == "" || scheme[0] < 'a' || scheme[0] > 'z' {
+			return errors.New("uniauth: invalid custom callback scheme")
+		}
+		for _, c := range scheme[1:] {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '.' || c == '-') {
+				return errors.New("uniauth: invalid custom callback scheme")
+			}
+		}
+		switch scheme {
+		case "javascript", "data", "vbscript", "blob", "file", "about", "ftp", "ws", "wss", "mailto", "tel":
+			return errors.New("uniauth: prohibited callback scheme")
+		}
+		if u.Host == "" && (!strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//")) {
+			return errors.New("uniauth: custom callback requires an authority or absolute path")
+		}
 	}
 	query, err := url.ParseQuery(u.RawQuery)
 	if err != nil {
@@ -62,4 +82,19 @@ func allowedScheme(u *url.URL, allowLoopbackHTTP bool) bool {
 	}
 	ip := net.ParseIP(u.Hostname())
 	return ip != nil && ip.IsLoopback()
+}
+
+func validCodeChallenge(value string) bool { return validPKCE(value, false) }
+func validCodeVerifier(value string) bool  { return validPKCE(value, true) }
+
+func validPKCE(value string, verifier bool) bool {
+	if len(value) < 43 || len(value) > 128 {
+		return false
+	}
+	for _, c := range value {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' || verifier && (c == '.' || c == '~')) {
+			return false
+		}
+	}
+	return true
 }
