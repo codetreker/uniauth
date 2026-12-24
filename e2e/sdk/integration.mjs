@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import {
   APIError,
   CallbackError,
+  codeChallengeS256,
   createClient,
+  generateCodeVerifier,
   generateState,
   parseCallback,
 } from "../../sdk/js/dist/index.js";
@@ -18,6 +20,13 @@ const clientFor = ({ app, secret }) =>
     timeoutMs: 5_000,
   });
 const client = clientFor(fixture.app);
+const publicClient = createClient({
+  baseURL: fixture.baseURL,
+  appID: fixture.app.app.id,
+  public: true,
+  allowLoopbackHTTP: true,
+  timeoutMs: 5_000,
+});
 const browserFetch = (url, options = {}) =>
   fetch(url, {
     ...options,
@@ -25,12 +34,22 @@ const browserFetch = (url, options = {}) =>
     signal: AbortSignal.timeout(5_000),
   });
 
-const login = async () => {
+const login = async (
+  activeClient = client,
+  redirectURI = fixture.redirectURI,
+  verifier,
+) => {
   const state = generateState();
-  const authorization = client.authorizationURL({
+  const authorization = activeClient.authorizationURL({
     provider: "google",
-    redirectURI: fixture.redirectURI,
+    redirectURI,
     state,
+    ...(verifier === undefined
+      ? {}
+      : {
+          codeChallenge: codeChallengeS256(verifier),
+          codeChallengeMethod: "S256",
+        }),
   });
   const started = await browserFetch(authorization);
   await started.arrayBuffer();
@@ -50,7 +69,10 @@ const login = async () => {
   await completed.arrayBuffer();
   assert.equal(completed.status, 302);
   const product = new URL(completed.headers.get("Location"));
-  assert.equal(product.origin, "http://product.example");
+  const expected = new URL(redirectURI);
+  assert.equal(product.protocol, expected.protocol);
+  assert.equal(product.host, expected.host);
+  assert.equal(product.pathname, expected.pathname);
   assert.equal(product.searchParams.get("existing"), "preserved");
   assert.throws(
     () => parseCallback(product.searchParams, "incorrect-state"),
@@ -127,6 +149,41 @@ for (const claim of claims) {
     apiError(410, "result_unavailable")(claim.reason);
   }
 }
+
+const customURI = "com.example.app:/oauth2redirect?existing=preserved";
+const loopbackURI = "http://127.0.0.1:49123/callback?existing=preserved";
+for (const redirectURI of [fixture.redirectURI, customURI, loopbackURI]) {
+  assert.deepEqual(await client.providers(redirectURI), ["google"]);
+  assert.deepEqual(await publicClient.providers(redirectURI), ["google"]);
+  const verifier = generateCodeVerifier();
+  const incorrectVerifier = `${verifier[0] === "A" ? "B" : "A"}${verifier.slice(1)}`;
+  code = await login(publicClient, redirectURI, verifier);
+  await assert.rejects(
+    publicClient.retrieve(code, { codeVerifier: incorrectVerifier }),
+    apiError(410, "result_unavailable"),
+  );
+  identityMatches(
+    await publicClient.retrieve(code, { codeVerifier: verifier }),
+  );
+  await assert.rejects(
+    publicClient.retrieve(code, { codeVerifier: verifier }),
+    apiError(410, "result_unavailable"),
+  );
+}
+
+for (const activeClient of [client, publicClient]) {
+  identityMatches(
+    await activeClient.verifyNative({
+      provider: "google",
+      idToken: "fixture-native-token",
+      nonce: "fixture-nonce",
+    }),
+  );
+  await assert.rejects(
+    activeClient.verifyNative({ provider: "google", idToken: "invalid" }),
+    apiError(401, "invalid_token"),
+  );
+}
 console.log(
-  "JavaScript SDK: real gateway handover, App isolation, exact JSON, and one-time concurrency passed.",
+  "JavaScript SDK: gateway handover, App isolation, concurrency, public PKCE, callback schemes, provider discovery, and native verification passed.",
 );

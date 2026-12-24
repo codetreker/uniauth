@@ -86,18 +86,34 @@ try {
   );
   await writeFile(
     join(consumer, "consumer.ts"),
-    `import { APIError, CallbackError, ProtocolError, createClient, generateState, parseCallback } from "@codetreker/uniauth";
-import type { Client, Identity, Provider } from "@codetreker/uniauth";
+    `import { APIError, CallbackError, ProtocolError, createClient, codeChallengeS256, generateCodeVerifier, generateState, parseCallback } from "@codetreker/uniauth";
+import type { Client, ClientOptions, Identity, Provider } from "@codetreker/uniauth";
 const provider: Provider = "github";
 const client: Client = createClient({ baseURL: "https://auth.example", appID: "product", appSecret: "secret" });
 const state: string = generateState();
+const verifier: string = generateCodeVerifier();
+const challenge: string = codeChallengeS256(verifier);
+interface ExtendedClientOptions extends ClientOptions { extra: string }
+const extended: ExtendedClientOptions = { baseURL: "https://auth.example", appID: "product", appSecret: "secret", extra: "ok" };
+createClient(extended);
+const publicClient: Client = createClient({ baseURL: "https://auth.example", appID: "product", public: true });
+const publicURL: string = publicClient.authorizationURL({ provider: "google", redirectURI: "com.example.app:/callback", state, codeChallenge: challenge, codeChallengeMethod: "S256" });
+const publicResult: Promise<Identity> = publicClient.retrieve("code", { codeVerifier: verifier, signal: new AbortController().signal });
+const providers: Promise<Provider[]> = publicClient.providers("com.example.app:/callback", { signal: new AbortController().signal });
+const nativeIdentity: Promise<Identity> = publicClient.verifyNative({ provider: "microsoft", idToken: "id", nonce: "nonce", accessToken: "access" });
+// @ts-expect-error Client modes cannot be combined.
+createClient({ baseURL: "https://auth.example", appID: "product", public: true, appSecret: "secret" });
+// @ts-expect-error Unsupported challenge method.
+publicClient.authorizationURL({ provider: "google", redirectURI: "com.example.app:/callback", state, codeChallenge: challenge, codeChallengeMethod: "plain" });
+// @ts-expect-error GitHub does not support native token verification.
+publicClient.verifyNative({ provider: "github", idToken: "id" });
 const url: string = client.authorizationURL({ provider, redirectURI: "https://product.example/callback", state });
 const code: string = parseCallback(new URLSearchParams({ state, code: "code" }), state);
 const result: Promise<Identity> = client.retrieve(code, { signal: new AbortController().signal });
 const identity: Identity = { provider, id: "github:1", email: null, email_verified: false, name: null, avatar_url: null, origin: { future: false }, rawJSON: "{}" };
 const fields: [string, string | null, boolean | null, string | null, string | null, Record<string, unknown>] = [identity.id, identity.email, identity.email_verified, identity.name, identity.avatar_url, identity.origin];
 const errors: readonly Error[] = [new APIError(410, "result_unavailable", "Unavailable.", null), new CallbackError("state_mismatch"), new ProtocolError("Invalid JSON.", 200, null)];
-void [url, result, fields, errors];
+void [url, result, fields, errors, publicURL, publicResult, providers, nativeIdentity];
 `,
   );
   await writeFile(

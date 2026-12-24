@@ -1,8 +1,8 @@
 # UniAuth JavaScript SDK
 
-`@codetreker/uniauth` is an ESM package for confidential product backends running
-Node.js 24 or later. It has no runtime dependencies. Keep the App Secret on the
-backend; this package is not a browser login-session manager.
+`@codetreker/uniauth` is an ESM package for Node.js 24 or later, supporting
+confidential backends and public native clients. It has no runtime dependencies.
+Keep App Secrets on the backend; the package does not manage login sessions.
 
 Build and pack the source package from `sdk/js`, then install that tarball in the
 product backend. This checkout does not require a published npm release.
@@ -96,28 +96,50 @@ credentials, a query, a fragment, or a non-root path. `allowLoopbackHTTP: true`
 permits HTTP gateway URLs only for `localhost`, IPv4 loopback addresses, IPv6
 `::1`, and IPv4-mapped loopback addresses; the service must also enable local
 HTTP. App ID accepts 1–128 UTF-8 bytes and excludes colons. App Secret accepts
-1–512 UTF-8 bytes. String inputs reject lone UTF-16 surrogates rather than
+1–512 UTF-8 bytes. For a public client use `createClient({ baseURL, appID,
+public: true })` with no App Secret. The App must enable the relevant public
+authentication method. String inputs reject lone UTF-16 surrogates rather than
 replacing them.
 
-`client.authorizationURL({ provider, redirectURI, state })` accepts `microsoft`,
-`google`, or `github`. The callback must match the registered string exactly,
-contain 1–2048 UTF-8 bytes, use HTTP or HTTPS without transport opt-in, and
-exclude user information, fragments, and reserved query parameters `code`,
-`state`, and `error`. Its original spelling is preserved as the `redirect_uri` query value,
-including casing, percent escapes, explicit ports, and existing query values.
+`client.authorizationURL({ provider, redirectURI, state, codeChallenge?,
+codeChallengeMethod? })` accepts `microsoft`, `google`, or `github`. The callback
+contains 1–2048 UTF-8 bytes and uses HTTP, HTTPS, or a permitted lowercase custom
+scheme such as `com.example.app:/oauth2redirect` or `myapp://auth/callback`.
+It excludes user information, fragments, and reserved query parameters `code`,
+`state`, and `error`. Its original spelling is preserved. The service matches
+registered callbacks exactly, with dynamic ports allowed for registered HTTP
+loopback callbacks without a port.
 
-`client.retrieve(code, { signal? })` sends exactly one Basic-authenticated JSON
-`POST /auth/result`, with redirects disabled. It adds no idempotency headers and
-performs no automatic retries. `fetch` selects a caller-supplied transport;
-otherwise the client uses Node's native fetch. The client retains that transport
-for its lifetime. Network errors, response-body read errors, and abort rejection
-objects propagate unchanged, including their causes.
+For public browser authorization, generate a fresh `generateCodeVerifier()` and
+store it with the browser-bound pending state. Pass `codeChallengeS256(verifier)`
+as `codeChallenge` and `"S256"` as `codeChallengeMethod`; pass the stored verifier
+to `retrieve(code, { codeVerifier })` after consuming the pending state. The
+challenge and method must be supplied together. Confidential clients can also
+use PKCE and provide the verifier when retrieving a PKCE-bound result.
+
+`client.retrieve(code, { signal?, codeVerifier? })` sends exactly one JSON
+`POST /auth/result`, using HTTP Basic for confidential clients and `app_id` for
+public clients. A public client requires a verifier. Redirects are disabled, no
+idempotency header is added, and requests are never retried automatically.
+
+`client.providers(redirectURI, { signal? })` discovers providers available for a
+registered callback. It accepts a unique list of known providers in responses of
+at most 16 KiB. `client.verifyNative({ provider, idToken, nonce?, accessToken? },
+{ signal? })` verifies a Google or Microsoft native ID token; `accessToken` is
+accepted only for Microsoft. Both methods authenticate with HTTP Basic for
+confidential clients or `app_id` for public clients. The App must enable `pkce`
+for public discovery and `public_native` for public native verification.
+
+`fetch` selects a caller-supplied transport; otherwise the client uses Node's
+native fetch. The client retains that transport for its lifetime. Network errors,
+response-body read errors, and abort rejection objects propagate unchanged,
+including their causes.
 
 `timeoutMs` defaults to 30,000 and must be an integer from 1 through 2,147,483,647.
 Its timeout applies even when a caller signal is supplied: either signal can
-cancel the request, without aborting the caller's controller. There is no fixed
-response-size ceiling; a Microsoft photo can make the complete identity larger
-than 8 MiB.
+cancel the request, without aborting the caller's controller. Identity responses
+have no fixed size ceiling; a Microsoft photo can make the complete identity
+larger than 8 MiB.
 
 Results live for five minutes in UniAuth process memory and disappear on restart.
 UniAuth consumes a valid result before sending the response. If the connection
