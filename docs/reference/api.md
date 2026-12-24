@@ -6,10 +6,9 @@ with an App Secret or a public client with PKCE. Microsoft and Google use OIDC
 upstream; this downstream protocol does not issue ID tokens, access tokens,
 refresh tokens, or central login sessions.
 
-[Go and JavaScript SDKs](sdks.md) implement confidential product login and
-identity retrieval. The Go SDK also provides provider discovery; public clients
-use the HTTP protocol directly. They
-validate URLs and callback parameters and preserve complete identity data.
+[Go and JavaScript SDKs](sdks.md) implement confidential and public product
+login, provider discovery, and native token verification. They validate URLs and
+callback parameters and preserve complete identity data.
 Products retain atomic browser-bound pending-state consumption and session
 ownership. A retrieval SDK sends one POST and does not follow redirects
 or retry a consumed code.
@@ -192,6 +191,53 @@ Unavailable codes reveal no historical reason. An incorrect verifier does not
 consume a live result; an expired or consumed result requires a new login.
 Products consume their pending `state` on success or failure and start a fresh
 flow when needed.
+
+### Verify a native provider token
+
+`POST /auth/native` verifies an ID token obtained from a Google or Microsoft
+native provider SDK and returns the [identity JSON](#identity-json) directly.
+It creates no browser transaction, result code, or product session. GitHub is
+not supported by this endpoint. The App must be enabled and allow the selected
+provider, which must be configured on the service.
+
+Send `Content-Type: application/json` with one object, no duplicate or unknown
+fields, and at most 16 KiB. An App with `secret` can authenticate with one HTTP
+Basic App ID/Secret credential and omit `app_id`. A public App with
+`public_native` omits `Authorization` and supplies `app_id`:
+
+```json
+{"app_id":"APP_ID","provider":"google","id_token":"ID_TOKEN","nonce":"NONCE"}
+```
+
+`provider` is `google` or `microsoft`. `app_id` is nonempty and at most 128
+UTF-8 bytes; `id_token` is nonempty and at most 8192 bytes. Optional `nonce` is
+nonempty when present and at most 512 bytes. Optional `access_token` is nonempty
+when present, at most 4096 bytes, and accepted only for Microsoft. All supplied
+strings must be valid UTF-8. A supplied Authorization header selects Basic
+authentication; including `app_id` with it is invalid.
+
+Verification checks the signature, issuer, expiration, issued-at, subject,
+audience, authorized party, and nonce against the request. The token nonce must
+equal the supplied nonce; when omitted, the token nonce must be empty or absent.
+The allowed audiences comprise the provider's primary Client ID and configured
+additional native Client IDs. Multiple audiences require an authorized party;
+when present it must be an allowed Client ID. Microsoft native verification
+accepts personal accounts and checks the access-token hash when applicable.
+It attempts optional Graph enrichment only when `access_token` is supplied;
+enrichment shares a three-second budget. The browser flow also supports
+global-public-cloud organizational accounts.
+
+| HTTP status | Error code | Meaning |
+| --- | --- | --- |
+| `400` | `invalid_request` | Invalid body, fields, content type, or unavailable/disallowed provider. |
+| `401` | `invalid_app` | Invalid credentials, disabled or unknown App, or disallowed authentication method. |
+| `401` | `invalid_token` | Token validation failed. |
+| `502` | `provider_failed` | Provider verification, upstream access, or identity serialization failed. |
+| `503` | `service_unavailable` | Authentication is shutting down or unavailable. |
+| `500` | `internal_error` | App lookup or request processing failed. |
+
+Products own the nonce and the authentication context in which the provider
+token was obtained, as well as account linking and session policy.
 
 ## Identity JSON
 
@@ -504,6 +550,7 @@ a credential in the same operation:
   "enabled": true,
   "redirect_uris": ["https://product.example/auth/callback"],
   "providers": ["microsoft", "google", "github"],
+  "auth_methods": ["secret", "pkce", "public_native"],
   "initial_secret": {
     "name": "Production backend",
     "description": "Used by the production API.\nRotate after deployment."
@@ -520,10 +567,9 @@ An App without a Secret can use the public PKCE routes when `pkce` is enabled.
 `providers`, and `auth_methods`; it does not create or edit a Secret. Omitted
 `auth_methods` defaults to `["secret"]` on creation and replacement. The field
 is a nonempty array of unique values from `secret`, `pkce`, and `public_native`.
-The `public_native` value is stored for native token verification, which this
-protocol does not yet expose. The protected Console App always uses `secret`.
-The current Console UI does not expose `auth_methods`; saving its App settings
-omits the field and consequently resets it to `["secret"]`.
+`public_native` enables native token verification using the App ID. Methods can
+be combined, and the Console exposes these choices in App settings. The protected
+Console App always uses `secret`.
 
 App names contain 1–128 UTF-8 bytes without surrounding whitespace. Each App
 has 1–3 unique supported provider IDs and at most 16 unique callbacks. `secret`

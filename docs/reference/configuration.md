@@ -41,8 +41,10 @@ Secrets are deployment credentials and are not stored in SQLite.
 Native Client ID lists require the corresponding complete provider pair. Empty
 lists are omitted; nonempty lists reject empty entries, surrounding whitespace,
 and duplicates. The primary Client ID is also allowed for native verification
-and may appear in the list. The provider verification core is available to
-service code; no native verification HTTP endpoint is exposed yet.
+and may appear in the list. Invalid lists fail startup. These deployment-wide
+audiences apply to `POST /auth/native`; the corresponding App must also allow
+the provider and the selected authentication method. See the
+[native API](api.md#verify-a-native-provider-token).
 
 The public origin requires HTTPS except for explicitly enabled `localhost` or
 loopback IP development addresses. Product callbacks independently accept HTTP,
@@ -155,17 +157,19 @@ the [API reference](api.md) defines login, linking, and user-list responses.
 
 ## Product SDK configuration
 
-The product SDKs run in confidential product backends with a UniAuth base origin,
-App ID, and App Secret from the Console. They do not use upstream provider Client
-IDs or Secrets and do not load service environment configuration automatically.
-Products choose how to inject these three values into their client constructors.
+The product SDKs use a UniAuth base origin and App ID from the Console. A
+confidential client also requires an App Secret; a public client selects public
+mode and must not embed a Secret. The SDKs do not load service environment
+configuration automatically. Native provider SDKs obtain tokens for a Client ID
+accepted by the deployment's provider configuration.
 
 Both clients require HTTPS for their gateway base origin unless loopback HTTP
 is explicitly enabled. Go uses `AllowLoopbackHTTP`; JavaScript uses
-`allowLoopbackHTTP`. Product callback URLs accept HTTP or HTTPS independently
-of those options. The default request deadline is 30 seconds. A Go caller-provided HTTP client controls its timeout;
-JavaScript uses `timeoutMs` and composes the per-request caller AbortSignal with
-its deadline. The SDK performs no automatic result retry or redirect following.
+`allowLoopbackHTTP`. Product callbacks accept HTTP, HTTPS, and permitted custom
+schemes independently of those options. The default request deadline is 30
+seconds. A Go caller-provided HTTP client controls its timeout; JavaScript uses
+`timeoutMs` and composes the per-request caller AbortSignal with its deadline.
+The SDK performs no automatic result retry or redirect following.
 A failed response may mean the server already consumed the code, so the product
 starts a new login rather than treating a repeated request as recovery.
 

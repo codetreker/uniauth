@@ -1,11 +1,11 @@
 # Product SDK Reference
 
-The Go and JavaScript SDKs connect confidential product backends to UniAuth's
-[existing HTTP protocol](api.md). They build authorization URLs, generate random
-state, validate callback parameters, and retrieve a one-time identity result.
-The Go SDK also discovers the configured providers for an App and callback.
-They do not store pending logins, users, account links, sessions, or credentials
-outside the configured client, and provide no Console management API.
+The Go and JavaScript SDKs connect confidential product backends and public
+clients to UniAuth's [HTTP protocol](api.md). Both build authorization URLs,
+generate state and PKCE values, validate callback parameters, discover providers,
+retrieve one-time results, and submit native provider tokens for verification.
+Products own pending logins, users, account links, sessions, and credential
+storage; the SDKs provide no Console management API.
 
 | Package | Runtime and artifact |
 | --- | --- |
@@ -20,141 +20,180 @@ and [JavaScript README](../../sdk/js/README.md).
 
 ## Login ownership and sequence
 
-A product backend can discover current App-aware provider choices before starting
-a login. Discovery creates no pending state or session; the authorization request
-checks current eligibility again.
+Products can discover App-aware provider choices before starting a login.
+Discovery creates no pending state or session; authorization checks current
+eligibility again. For a browser login:
 
 1. Generate an unpredictable state and store it in a pending login bound to the
-   initiating product browser. Both state helpers use 32 cryptographically random
-   bytes encoded as unpadded Base64url.
-2. Build an authorization URL with the selected provider, matching callback,
-   and that state; redirect the browser there.
-3. Parse the product callback against the expected state. Require a single
-   matching state and exactly one nonempty `code` or `error`.
-4. Atomically validate and consume the pending login bound to that browser before
-   starting result retrieval. This is a product-store operation, not an SDK
-   operation. Concurrent callbacks must not both reach the retrieval call.
-5. Call retrieval once with the result code, then apply product user, linking,
-   permission, and session policy to the returned identity.
+   initiating browser or native client. Both state helpers use 32 cryptographically
+   random bytes encoded as unpadded Base64url. For PKCE, generate a fresh verifier and store
+   it securely with that pending state and expiry.
+2. Build an authorization URL for the provider and registered callback. Public
+   clients supply the S256 challenge; confidential clients may also use PKCE.
+   Open the URL in the system browser.
+3. Validate the callback against the expected state. Require a single matching
+   state and exactly one nonempty `code` or recognized `error`.
+4. Atomically validate and consume the pending login bound to that browser or
+   client before result retrieval. This is a product operation; concurrent
+   callbacks must not both reach retrieval. Consume a matching pending login for a provider-error
+   callback as well.
+5. Retrieve once, supplying the stored verifier for a PKCE-bound result, then
+   apply product user, linking, permission, and session policy to the identity.
 
 Callback parsing checks parameters against supplied expected state; it cannot
-prove browser binding, consume product state, or prevent a product from parsing
-the same callback twice. Put expected-state validation and pending-state
-consumption in the same product atomic operation. Matching only the callback's
-state value without product-owned browser binding is insufficient.
+prove browser or client binding, consume state, or prevent a product from parsing
+a callback twice. Matching the callback state alone is insufficient; validation
+and pending-state consumption must be one atomic product operation. Invalid or
+mismatched callbacks never reach retrieval. Results expire after five minutes,
+are held in process memory, and disappear on restart. A lost, aborted, or
+malformed retrieval response may follow server-side consumption. Start a fresh
+login; SDKs do not retry or recover a consumed result.
+Native token verification is a separate flow that returns an identity directly;
+the product still owns its login and session policy.
 
-A recognized provider-error callback with validated expected state terminates the
-pending login. Invalid or mismatched callbacks are rejected before retrieval. A
-lost, aborted, or malformed retrieval response may follow server-side consumption.
-Start a fresh login; SDKs do not retry the same code or recover a consumed result.
+## Client configuration and transport
 
-## Client configuration
-
-Clients require the UniAuth base origin, Console-generated App ID, and product
-App Secret. These differ from UniAuth's deployment provider credentials. Secrets
-and authenticated discovery or retrieval remain on the product backend;
-authorization URLs contain no Secret.
+Clients require a UniAuth base origin and Console-generated App ID. Confidential
+clients require the product App Secret; public clients must omit it and enable
+the relevant App authentication method. These are distinct from deployment
+provider credentials. Keep App Secrets on the product backend; authorization
+URLs never contain one. Both SDKs are intended for their stated Go and Node.js
+runtimes; the JavaScript package is not a browser SDK.
 
 | Meaning | Go `Config` | JavaScript client options |
 | --- | --- | --- |
 | UniAuth base origin | `BaseURL` | `baseURL` |
 | Product App ID | `AppID` | `appID` |
-| Product App Secret | `AppSecret` | `appSecret` |
-| Explicit development HTTP for the gateway base origin | `AllowLoopbackHTTP` | `allowLoopbackHTTP` |
+| Confidential App Secret | `AppSecret` | `appSecret` |
+| Public client mode | `Public: true` | `public: true` |
+| Explicit development HTTP for gateway origin | `AllowLoopbackHTTP` | `allowLoopbackHTTP` |
 | Custom request transport | `HTTPClient` | `fetch` |
 | Request deadline | Default HTTP client: 30 seconds; supplied client controls its timeout. | `timeoutMs`, default 30,000 milliseconds. |
 
 Base URLs are absolute origins without user information, query, fragment, or
-application path. HTTPS is required unless loopback HTTP is explicitly enabled.
-Authorization callbacks accept absolute HTTP or HTTPS URLs with a host,
-independently of the base-origin option. They reject credentials, fragments, and
-reserved `code`, `state`, or `error` query parameters.
-The validated callback's original string is retained as the `redirect_uri` query
-value. The service matches it to a registration and permits dynamic ports for
-certain loopback callbacks; see the [API reference](api.md#applications-and-secrets).
-The SDKs do not accept custom schemes or provide public-client PKCE helpers.
+application path. HTTPS is required unless loopback HTTP is explicitly enabled;
+the service must also permit local HTTP. App IDs contain 1–128 UTF-8 bytes and
+no colon; confidential Secrets contain 1–512 UTF-8 bytes. JavaScript rejects
+lone UTF-16 surrogates, and `timeoutMs` must be an integer from 1 to 2,147,483,647.
 
-App IDs contain 1–128 UTF-8 bytes and no colon; Secrets contain 1–512 UTF-8 bytes.
-States and callbacks contain 1–2048 UTF-8 bytes, and result codes 1–512. Providers
-are limited to `microsoft`, `google`, and `github`. Invalid data fails locally;
-registered callback membership and provider availability remain service checks.
-JavaScript `timeoutMs` must be an integer from 1 to 2,147,483,647.
+Callbacks contain 1–2048 UTF-8 bytes and may use HTTP or HTTPS with a host, or
+a permitted lowercase custom scheme with an authority or absolute path, such as
+`myapp://auth/callback` or `com.example.app:/oauth2redirect`. They exclude
+control characters, opaque URLs, credentials, fragments, and reserved `code`,
+`state`, and `error` query parameters. The original callback string is retained.
+The gateway matches registered strings exactly, except that a registered HTTP
+loopback callback without a port accepts a valid dynamic port on the same host
+and exact path and query; see the [API reference](api.md#applications-and-secrets).
+Local validation does not establish registration or provider availability.
+States contain 1–2048 UTF-8 bytes and result codes 1–512. Browser authorization
+accepts `microsoft`, `google`, and `github`.
 
-Request construction remains fixed with a configured transport: one
-`POST /auth/result` with JSON `code`, or Go discovery
-`POST /auth/providers` with JSON `redirect_uri`, both using HTTP Basic App
-ID/Secret authentication.
-Redirects are not followed, and the SDK adds no automatic retry. Callers supplying
-a transport must preserve those properties and the configured destination.
+Both clients send one JSON POST per discovery, result retrieval, or native
+verification. Confidential requests use HTTP Basic App ID/Secret authentication;
+public requests include `app_id` in JSON without an Authorization header.
+Redirects are disabled and the SDKs add no automatic retries. A supplied transport
+must preserve those properties and the configured destination. Go copies a supplied
+`HTTPClient`, preserving its timeout, transport, and cookie jar while disabling
+redirects; clients are safe for concurrent use if those components are. JavaScript
+combines an optional caller `AbortSignal` with its configured deadline.
+
+## PKCE and native verification
+
+A public browser authorization requires PKCE, and public result retrieval requires
+the verifier. A confidential client may use PKCE too. Verifiers contain 43–128
+ASCII letters, digits, `-`, `_`, `.`, or `~`; generated verifiers contain 32 random
+bytes encoded as unpadded Base64url. A challenge contains 43–128 Base64url
+characters and must be paired with method `S256`. Go's `CodeChallengeS256`
+derives a challenge from any string without validating the verifier. A mismatched
+verifier does not consume an active result. Protect verifiers and provider tokens
+from logs.
+
+Native verification accepts `google` or `microsoft`, an ID token of 1–8192
+UTF-8 bytes, an optional nonce of up to 512 bytes, and an optional Microsoft
+access token of up to 4096 bytes. Google does not accept an access token. Go
+omits empty optional values; JavaScript requires a nonempty value when an optional
+field is present. The gateway verifies the token and configured provider and
+returns the same identity and error types as retrieval. Public discovery requires
+App method `pkce`; public native verification requires `public_native`. See the
+[API reference](api.md) for provider verification and authorization rules.
 
 ## Go
 
-Create a client once and keep it in the product backend:
+Import `github.com/codetreker/uniauth/sdk/go`. A confidential client uses
+`uniauth.Config{BaseURL: baseURL, AppID: appID, AppSecret: appSecret}`. For a
+public client, omit the Secret:
 
 ```go
 client, err := uniauth.New(uniauth.Config{
-    BaseURL:   "https://auth.example",
-    AppID:     appID,
-    AppSecret: appSecret,
+    BaseURL: "https://auth.example",
+    AppID:   appID,
+    Public:  true,
 })
 if err != nil {
     return err
 }
 ```
 
-Import the package as `github.com/codetreker/uniauth/sdk/go`.
-
-`client.Providers(ctx, redirectURI)` returns `([]uniauth.Provider, error)` and
-queries current App-aware provider configuration:
+Use keyed struct literals for configuration and requests. Discover providers for
+an exact callback before presenting product-owned choices:
 
 ```go
-providers, err := client.Providers(ctx, "https://product.example/auth/callback")
+redirectURI := "com.example.app:/oauth2redirect"
+providers, err := client.Providers(ctx, redirectURI)
 if err != nil {
     return err
 }
-// Present these configured choices using product-owned login UI.
 ```
 
-The method validates callback syntax and the 1–2048 UTF-8 byte limit locally,
-preserves its exact string in JSON, and sends one context-bound POST with the
-configured App credentials. It does not follow redirects or retry. The response
-body is limited to 16 KiB and must contain a non-null `providers` array of unique
-known provider strings. Unknown response fields are tolerated, but duplicate
-JSON keys are rejected. An empty array is valid; missing, null, malformed,
-duplicate, or unknown provider entries produce `ProtocolError`. API failures use
-`APIError`; request-transport failures use `RequestError`, while response-body
-failures use `ProtocolError`, both retaining the original cause. The result reflects App allowlist and service registry configuration,
-not upstream health. Call authorization with a returned choice to begin login;
-UniAuth checks current eligibility again.
+`Providers` returns `([]uniauth.Provider, error)` and validates the callback
+locally. Its response is limited to 16 KiB and must contain a non-null array of
+unique known provider strings. An empty array is valid. Unknown response fields
+are tolerated, but duplicate JSON keys, malformed or missing arrays, duplicates,
+and unknown providers cause `ProtocolError`. The result reflects the App
+allowlist and service registry, not upstream health.
 
-`AuthorizationURL` accepts an `AuthorizationRequest` with provider, redirect URI, and state.
-`uniauth.GenerateState()` returns a string. Use provider constants `uniauth.Microsoft`,
-`uniauth.Google`, or `uniauth.GitHub`:
+Generate a verifier for each public browser login, bind it to pending state, and
+open the authorization URL:
 
 ```go
+verifier, err := uniauth.GenerateCodeVerifier()
+if err != nil {
+    return err
+}
 state := uniauth.GenerateState()
+// Store state and verifier with the client binding and expiry.
 loginURL, err := client.AuthorizationURL(uniauth.AuthorizationRequest{
-    Provider:    uniauth.GitHub,
-    RedirectURI: "https://product.example/auth/callback",
-    State:       state,
+    Provider:            uniauth.Google,
+    RedirectURI:         redirectURI,
+    State:               state,
+    CodeChallenge:       uniauth.CodeChallengeS256(verifier),
+    CodeChallengeMethod: "S256",
 })
 if err != nil {
     return err
 }
 ```
 
-Store that state bound to the product browser before redirecting to `loginURL`.
 `uniauth.ParseCallback(callbackQuery, expectedState)` accepts `url.Values` and
 returns `(string, error)`. When starting from a raw query, use `url.ParseQuery`
-and reject its parse error before passing the decoded values. Duplicate state,
-duplicate code/error, mismatch, or ambiguous success/error values fail. Run that check within the product's atomic
-pending-login validation and consumption operation, then call
-`client.Retrieve(ctx, code)` after the pending login has been consumed. It returns
-`(*Identity, error)` and respects context cancellation.
+and reject its parse error first. Validate and atomically consume pending state,
+then call `client.ResultWithPKCE(ctx, code, verifier)`. A confidential client can
+call `client.Retrieve(ctx, code)` for a result without PKCE, or
+`ResultWithPKCE` for a PKCE-bound result. Both return `(*Identity, error)` and
+respect context cancellation. `Retrieve` rejects public clients.
 
-A supplied `HTTPClient` is copied so redirects can be disabled without modifying
-the caller's client. Its timeout, transport, and cookie jar remain in use. Clients
-are safe for concurrent use when those supplied components are also safe.
+A native token can be verified directly:
+
+```go
+identity, err := client.VerifyNative(ctx, uniauth.NativeVerifyRequest{
+    Provider: uniauth.Google,
+    IDToken:  idToken,
+    Nonce:    nonce,
+})
+if err != nil {
+    return err
+}
+```
 
 `Identity` exposes the server's seven-field normalized identity:
 
@@ -185,40 +224,54 @@ Graph photo `404`. This remains a valid seven-field identity.
 
 ## JavaScript and TypeScript
 
-After installing the local package artifact, import its ESM entry point:
+The package exports ESM APIs. A confidential client supplies `appSecret`; a
+public client uses `public: true` and omits the Secret:
 
 ```ts
-import { createClient, generateState, parseCallback } from "@codetreker/uniauth";
+import {
+  codeChallengeS256,
+  createClient,
+  generateCodeVerifier,
+  generateState,
+  parseCallback,
+} from "@codetreker/uniauth";
 
-const client = createClient({
-  baseURL: "https://auth.example",
-  appID,
-  appSecret,
-});
+const client = createClient({ baseURL: "https://auth.example", appID, public: true });
+const redirectURI = "com.example.app:/oauth2redirect";
+const providers = await client.providers(redirectURI);
 const state = generateState();
-```
-
-The JavaScript SDK has no provider-discovery method. A confidential backend may
-call [`POST /auth/providers`](api.md#discover-configured-providers) directly using
-the same App credentials; never make that authenticated call from browser code.
-
-The client provides `authorizationURL({ provider, redirectURI, state })`:
-
-```ts
+const verifier = generateCodeVerifier();
+// Store state and verifier with the client binding and expiry.
 const loginURL = client.authorizationURL({
-  provider: "github",
-  redirectURI: "https://product.example/auth/callback",
+  provider: "google",
+  redirectURI,
   state,
+  codeChallenge: codeChallengeS256(verifier),
+  codeChallengeMethod: "S256",
 });
 ```
 
-Store state bound to the product browser before redirecting to `loginURL`.
-`parseCallback(callbackURL.searchParams, expectedState)` accepts `URLSearchParams`
-and returns a code or throws `CallbackError`. Perform that validation within the
-product's atomic pending-login consumption before calling
-`await client.retrieve(code, { signal })`. The optional caller AbortSignal is
-combined with the configured deadline. The package is intended for Node.js product
-backends, not browser Secret storage.
+`providers(redirectURI, { signal? })` accepts a response of at most 16 KiB
+containing a non-null array of unique known providers; an empty array is valid.
+Invalid responses throw `ProtocolError`. Discovery reflects current App and
+service configuration, not upstream health; authorization checks eligibility
+again.
+
+`parseCallback(callbackURL.searchParams, expectedState)` accepts
+`URLSearchParams` and returns a code or throws `CallbackError`. Validate and
+atomically consume the bound pending login before calling
+`await client.retrieve(code, { codeVerifier: verifier, signal })`. Confidential
+clients may omit `codeVerifier` for results created without PKCE.
+
+For native verification:
+
+```ts
+const identity = await client.verifyNative({
+  provider: "google",
+  idToken,
+  nonce,
+}, { signal });
+```
 
 Returned identities contain `provider`, `id`, `email`, `email_verified`, `name`,
 `avatar_url`, `origin`, and the additional `rawJSON` field. The seven wire fields
@@ -273,8 +326,8 @@ timing, fatal authentication failures, and source selection.
 ## Errors and one-time transport
 
 Rejected client or authorization input produces an ordinary Go error or JavaScript
-`TypeError` before a request. Go discovery callback validation also returns an
-ordinary validation error before making a request. Callback validation uses
+`TypeError` before a request. Discovery, result-verifier, and native-verification
+input validation also fail before making a request. Callback validation uses
 `CallbackError` instead.
 
 Go exposes `*APIError` with `StatusCode`, `Code`, `Message`, and `RequestID`.
@@ -294,11 +347,11 @@ Go field `Code` and JavaScript field `code` equal to `invalid_callback`,
 
 | Failure | SDK result |
 | --- | --- |
-| Invalid client configuration, authorization input, or Go discovery callback | Explicit validation error before sending a request. |
+| Invalid client configuration, authorization, discovery, result-verifier, or native-verification input | Explicit validation error before sending a request. |
 | Invalid callback parameters or state | Typed callback validation error. |
 | Valid provider callback carrying `error` | Typed provider callback error preserving the category. |
 | Structured non-success UniAuth response | `APIError` carrying HTTP status, error code, message, and request ID. |
-| Malformed success/error JSON, identity envelope, or Go provider-discovery schema | `ProtocolError`. |
+| Malformed success/error JSON, identity envelope, or provider-discovery schema | `ProtocolError`. |
 | Network, deadline, cancellation, or response-body failure | Original transport cause remains available. |
 
 The request ID comes from `X-Request-ID` when supplied by UniAuth and supports
