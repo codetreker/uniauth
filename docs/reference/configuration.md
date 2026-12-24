@@ -26,8 +26,10 @@ later initialization failure or permit separate instances to share one database.
 | `UNIAUTH_ALLOW_LOOPBACK_HTTP` | `false` | Set exactly `true` to allow HTTP for the loopback public origin. |
 | `UNIAUTH_MICROSOFT_CLIENT_ID` | Optional pair | Microsoft application Client ID for personal and organizational accounts. |
 | `UNIAUTH_MICROSOFT_CLIENT_SECRET` | Optional pair | Microsoft application Client Secret. |
+| `UNIAUTH_MICROSOFT_NATIVE_CLIENT_IDS` | Optional | Additional comma-separated Microsoft native Client IDs. |
 | `UNIAUTH_GOOGLE_CLIENT_ID` | Optional pair | Google OAuth client ID. |
 | `UNIAUTH_GOOGLE_CLIENT_SECRET` | Optional pair | Google OAuth client Secret. |
+| `UNIAUTH_GOOGLE_NATIVE_CLIENT_IDS` | Optional | Additional comma-separated Google native Client IDs. |
 | `UNIAUTH_GITHUB_CLIENT_ID` | Optional pair | GitHub OAuth application Client ID. |
 | `UNIAUTH_GITHUB_CLIENT_SECRET` | Optional pair | GitHub OAuth application Client Secret. |
 
@@ -35,6 +37,12 @@ At least one provider pair must be configured. Each pair is either complete or
 omitted. Partial pairs or surrounding credential whitespace fail startup. Omitted providers appear
 unavailable in the Console and cannot authorize product requests. Upstream
 Secrets are deployment credentials and are not stored in SQLite.
+
+Native Client ID lists require the corresponding complete provider pair. Empty
+lists are omitted; nonempty lists reject empty entries, surrounding whitespace,
+and duplicates. The primary Client ID is also allowed for native verification
+and may appear in the list. The provider verification core is available to
+service code; no native verification HTTP endpoint is exposed yet.
 
 The public origin requires HTTPS except for explicitly enabled `localhost` or
 loopback IP development addresses. Product callbacks independently accept HTTP,

@@ -127,7 +127,7 @@ func buildRegistry(ctx context.Context, cfg Config) (map[string]providers.Provid
 		if entry.credentials.ClientID == "" {
 			continue
 		}
-		providerCfg := providers.Config{ClientID: entry.credentials.ClientID, ClientSecret: entry.credentials.ClientSecret, RedirectURL: strings.TrimSuffix(cfg.PublicURL, "/") + "/auth/callback/" + entry.name, HTTPClient: client}
+		providerCfg := providers.Config{ClientID: entry.credentials.ClientID, ClientSecret: entry.credentials.ClientSecret, NativeClientIDs: entry.credentials.NativeClientIDs, RedirectURL: strings.TrimSuffix(cfg.PublicURL, "/") + "/auth/callback/" + entry.name, HTTPClient: client}
 		var provider providers.Provider
 		var err error
 		switch entry.name {
@@ -241,6 +241,8 @@ func operation(path string) string {
 		return "callback"
 	case path == "/auth/result":
 		return "result"
+	case path == "/auth/native":
+		return "native"
 	case path == "/console/auth/callback":
 		return "console_callback"
 	case strings.HasPrefix(path, "/console/api/"):

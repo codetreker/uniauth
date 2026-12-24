@@ -12,6 +12,7 @@ import (
 type Google struct {
 	oidcProvider
 	userinfoURL string
+	native      *nativeTokenVerifier
 }
 
 func NewGoogle(ctx context.Context, config Config) (*Google, error) {
@@ -29,12 +30,13 @@ func newGoogle(ctx context.Context, config Config, issuer string) (*Google, erro
 	}
 	var metadata struct {
 		UserinfoURL string `json:"userinfo_endpoint"`
+		JWKSURL     string `json:"jwks_uri"`
 	}
 	if err := provider.Claims(&metadata); err != nil {
 		return nil, failure("discovery", err)
 	}
-	if metadata.UserinfoURL == "" {
-		return nil, failure("discovery", errors.New("userinfo endpoint is required"))
+	if metadata.UserinfoURL == "" || metadata.JWKSURL == "" {
+		return nil, failure("discovery", errors.New("userinfo and signing key endpoints are required"))
 	}
 	endpoint := provider.Endpoint()
 	endpoint.AuthStyle = oauth2.AuthStyleInParams
@@ -42,12 +44,51 @@ func newGoogle(ctx context.Context, config Config, issuer string) (*Google, erro
 		oauth: oauth2.Config{ClientID: config.ClientID, ClientSecret: config.ClientSecret, RedirectURL: config.RedirectURL,
 			Endpoint: endpoint, Scopes: []string{"openid", "profile", "email"}},
 		client: client, verifier: provider.Verifier(&oidc.Config{ClientID: config.ClientID, SupportedSigningAlgs: []string{oidc.RS256}}),
-	}, userinfoURL: metadata.UserinfoURL}, nil
+	}, userinfoURL: metadata.UserinfoURL, native: &nativeTokenVerifier{
+		issuer: issuer, keys: &googleKeySet{client: client, url: metadata.JWKSURL}, clients: nativeClients(config),
+	}}, nil
 }
 
 func (*Google) Name() string { return "google" }
 func (p *Google) AuthorizationURL(request AuthorizationRequest) (string, error) {
 	return p.authorization(request)
+}
+
+func (p *Google) VerifyNative(ctx context.Context, request NativeVerifyRequest) (Identity, error) {
+	ctx, cancel := context.WithTimeout(ctx, p.client.Timeout)
+	defer cancel()
+	return observe(ctx, "native_verify", func(ctx context.Context) (Identity, error) {
+		return p.verifyNative(ctx, request)
+	})
+}
+
+func (p *Google) verifyNative(ctx context.Context, request NativeVerifyRequest) (Identity, error) {
+	if request.AccessToken != "" {
+		return Identity{}, nativeInvalid(errors.New("Google access tokens are not accepted"))
+	}
+	verified, err := p.native.verify(ctx, request)
+	if err != nil {
+		return Identity{}, err
+	}
+	if verified.token.Subject == "" {
+		return Identity{}, nativeInvalid(errors.New("subject is required"))
+	}
+	var profile struct {
+		Email         *string `json:"email"`
+		EmailVerified *bool   `json:"email_verified"`
+		Name          *string `json:"name"`
+		Picture       *string `json:"picture"`
+	}
+	if err := json.Unmarshal(verified.claims, &profile); err != nil {
+		return Identity{}, nativeInvalid(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return Identity{}, failure("identity verification", err)
+	}
+	return Identity{Provider: p.Name(), ID: p.Name() + ":" + verified.token.Subject,
+		Email: nilIfEmpty(profile.Email), EmailVerified: profile.EmailVerified,
+		Name: nilIfEmpty(profile.Name), AvatarURL: nilIfEmpty(profile.Picture),
+		Origin: map[string]json.RawMessage{"id_token_claims": verified.claims}}, nil
 }
 
 func (p *Google) Exchange(ctx context.Context, request ExchangeRequest) (Identity, error) {

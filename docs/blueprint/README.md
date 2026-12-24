@@ -98,8 +98,8 @@ App ownership, serialization, expiry, and single consumption.
 Each App has a generated ID, name, enabled state, callback URLs, allowed
 providers, and authentication methods. `secret` enables confidential browser
 handover; `pkce` enables public browser handover. The stored `public_native`
-method is reserved for native provider token verification, which is not yet
-exposed by the service. Existing Apps and omitted API fields default to
+method is reserved for native provider token verification. Provider adapters
+validate native tokens, but the service does not yet expose a native endpoint. Existing Apps and omitted API fields default to
 `secret`; the protected Console App always uses it. The Console UI does not
 expose authentication methods and its settings replacement resets them to
 `secret`.
@@ -382,8 +382,8 @@ authentication. An incompatible known Microsoft Graph profile field rejects that
 optional source as a whole. Products can read common attributes without
 interpreting each provider's source layout.
 
-Each adapter defines the selection of standard fields. Google uses canonical
-UserInfo fields. Microsoft selects Graph `mail`, then the ID-token `email`, and
+Each adapter defines the selection of standard fields. Google browser login uses
+canonical UserInfo fields; native verification uses ID-token claims. Microsoft selects Graph `mail`, then the ID-token `email`, and
 Graph `displayName`, then the ID-token `name`; only accepted Graph data participates
 in that selection. Verification remains unknown. Its accepted photo becomes a
 data URL in `avatar_url`, with `null` when the photo is unavailable or confirmed
@@ -432,12 +432,18 @@ organizational policies and consent still govern access. National clouds are not
 supported. The account chooser does not enumerate guest memberships or guarantee
 a particular guest directory.
 
-The Microsoft key set fetches only the fixed public-cloud common JWKS endpoint.
+The Microsoft browser-flow key set fetches only the fixed public-cloud common JWKS endpoint.
 It verifies the exact tenant-specific v2 token issuer and the issuer associated
 with each signing key, then validates the signature. A lazy shared key snapshot
 coalesces refreshes without a per-tenant cache. The
 [Microsoft multitenant decision](../../.agents/notes/implemented/architecture/2026-11-17-microsoft-public-cloud-tenants.md)
-owns verification, refresh, and compatibility rationale.
+owns verification, refresh, and compatibility rationale. Native Microsoft verification
+uses the fixed consumers JWKS and personal-account tenant; it does not change the
+browser flow. Both native verifiers accept the primary Client ID and configured
+additional native Client IDs, enforce audience and authorized-party rules, and
+retain verified claims under `origin`. Microsoft optionally checks the access-token
+hash and uses the same Graph enrichment budget. The [native verification decision](../../.agents/notes/implemented/architecture/2026-12-24-native-provider-verification.md)
+records the boundary and error classification.
 
 Validated ID claims establish the Microsoft identity before optional profile
 enrichment. Code exchange, token verification, and typed token `email`/`name`

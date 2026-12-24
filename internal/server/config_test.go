@@ -1,6 +1,7 @@
 package server
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -9,6 +10,72 @@ func environmentForTest() map[string]string {
 	return map[string]string{
 		"UNIAUTH_PUBLIC_URL": "https://auth.example.com", "UNIAUTH_INITIAL_ADMIN_EMAIL": "admin@example.com",
 		"UNIAUTH_GITHUB_CLIENT_ID": "client", "UNIAUTH_GITHUB_CLIENT_SECRET": "secret",
+	}
+}
+
+func TestNativeClientIDConfiguration(t *testing.T) {
+	for _, provider := range []string{"MICROSOFT", "GOOGLE"} {
+		t.Run(provider, func(t *testing.T) {
+			key := "UNIAUTH_" + provider + "_NATIVE_CLIENT_IDS"
+			for _, tc := range []struct {
+				name, value string
+				want        []string
+				valid       bool
+			}{
+				{"omitted", "", nil, true},
+				{"multiple including primary", "native-a,primary,native-b", []string{"native-a", "primary", "native-b"}, true},
+				{"leading empty", ",native", nil, false},
+				{"trailing empty", "native,", nil, false},
+				{"interior empty", "native,,other", nil, false},
+				{"leading whitespace", " native", nil, false},
+				{"trailing whitespace", "native ", nil, false},
+				{"unicode whitespace", "native,\u00a0other", nil, false},
+				{"duplicate", "native,other,native", nil, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					values := environmentForTest()
+					values["UNIAUTH_"+provider+"_CLIENT_ID"] = "primary"
+					values["UNIAUTH_"+provider+"_CLIENT_SECRET"] = "secret"
+					values[key] = tc.value
+					cfg, err := LoadConfig(func(name string) string { return values[name] })
+					if !tc.valid {
+						if err == nil || !strings.Contains(err.Error(), key) {
+							t.Fatalf("invalid IDs accepted or wrong diagnostic: %v", err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					credentials := cfg.Google
+					if provider == "MICROSOFT" {
+						credentials = cfg.Microsoft
+					}
+					if !reflect.DeepEqual(credentials.NativeClientIDs, tc.want) {
+						t.Fatalf("native IDs = %#v, want %#v", credentials.NativeClientIDs, tc.want)
+					}
+				})
+			}
+			values := environmentForTest()
+			values[key] = "native"
+			if _, err := LoadConfig(func(name string) string { return values[name] }); err == nil || !strings.Contains(err.Error(), key) {
+				t.Fatalf("native IDs accepted without primary credentials: %v", err)
+			}
+			values["UNIAUTH_"+provider+"_CLIENT_ID"] = "primary"
+			values["UNIAUTH_"+provider+"_CLIENT_SECRET"] = "secret"
+			cfg, err := LoadConfig(func(name string) string { return values[name] })
+			if err != nil {
+				t.Fatal(err)
+			}
+			credentials := &cfg.Google
+			if provider == "MICROSOFT" {
+				credentials = &cfg.Microsoft
+			}
+			credentials.NativeClientIDs = []string{"native", "native"}
+			if err := cfg.validate(); err == nil || !strings.Contains(err.Error(), key) {
+				t.Fatalf("direct configuration accepted duplicate IDs: %v", err)
+			}
+		})
 	}
 }
 
