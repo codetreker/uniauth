@@ -13,18 +13,18 @@ authoritative answer without obtaining a Console owner's management session.
 
 ## Decision
 
-`POST /auth/providers` accepts HTTP Basic App ID/Secret authentication and JSON
-containing only `redirect_uri`. It reads the current App and credential records,
-requires an enabled App and a live credential, validates the callback syntax and
-exact registered string, and returns the intersection of the App's allowed
-providers and the configured server registry. The result uses fixed
-`microsoft`, `google`, `github` order and includes a non-null empty array when no
-provider is in that intersection. It uses the same App credentials as identity
-retrieval, with no new credential type, storage, or deployment configuration.
+`POST /auth/providers` originally accepted HTTP Basic App ID/Secret authentication
+and JSON containing only `redirect_uri`. The
+[public browser handover decision](../architecture/2026-12-24-public-browser-handover.md)
+adds an App ID-only path for Apps with `pkce` and dynamic loopback port matching.
+The endpoint reads the current enabled App, validates the callback, and returns
+the intersection of its allowed providers and the configured server registry.
+The result uses fixed `microsoft`, `google`, `github` order and includes a
+non-null empty array when no provider is in that intersection.
 
 The request body is bounded to 16 KiB and callbacks to 1–2048 UTF-8 bytes.
-Missing or disabled Apps and missing, invalid, reset, or revoked credentials
-return `401 invalid_app` under the existing result-authentication rules. Invalid input
+Missing or disabled Apps, disallowed authentication methods, and invalid, reset,
+or revoked Basic credentials return `401 invalid_app`. Invalid input
 or an unregistered callback returns `400 invalid_request`; configuration-read
 failures return `500 internal_error`; a closed authentication service returns
 `503 service_unavailable`. The endpoint uses `Cache-Control: no-store` and
@@ -37,7 +37,7 @@ reservation: authorization still checks current App, provider, and callback
 eligibility when the browser navigates to UniAuth.
 
 The Go client adds `Providers(ctx, redirectURI) ([]Provider, error)`. It validates
-callback syntax locally, retains its exact registered string, and sends one
+callback syntax locally, retains its original string, and sends one
 context-bound authenticated POST without redirects or retries. The response is
 bounded to 16 KiB and requires a non-null array of unique, known provider values.
 Unknown response fields are tolerated, while duplicate JSON keys are rejected.
@@ -79,7 +79,7 @@ authority separate from product credentials.
 Products can render configured login choices from the authoritative App and
 registry records. Subsequent requests observe App removal, disabling, credential
 reset or revocation, provider allowlist changes, and callback changes. Each
-request incurs credential authentication and a configuration lookup; no cache
+request checks the current App and its selected authentication method; no cache
 or new persistent state can hide those changes. A valid empty list remains
 distinct from a network, protocol, or configuration failure.
 

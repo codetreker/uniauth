@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"mime"
 	"net"
@@ -130,6 +129,16 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, 400, "invalid_request", "The authentication request is invalid.")
 		return
 	}
+	challenge := ""
+	if len(query["code_challenge"]) != 0 || len(query["code_challenge_method"]) != 0 {
+		var validChallenge, validMethod bool
+		challenge, validChallenge = single(query, "code_challenge", 128)
+		method, validMethod := single(query, "code_challenge_method", 32)
+		if !validChallenge || !validMethod || !validPKCE(challenge, false) || method != "S256" {
+			h.fail(w, r, 400, "invalid_request", "The authentication request is invalid.")
+			return
+		}
+	}
 	provider, available := h.providers[name]
 	if !available {
 		h.fail(w, r, 400, "invalid_request", "The selected provider is unavailable.")
@@ -144,7 +153,7 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !eligible(app, name, redirectURI) {
+	if !eligible(app, name, redirectURI) || (!slices.Contains(app.AuthMethods, apps.AuthMethodSecret) && challenge == "") {
 		h.fail(w, r, 400, "invalid_request", "The application does not allow this authentication request.")
 		return
 	}
@@ -158,8 +167,8 @@ func (h *Handler) authorize(w http.ResponseWriter, r *http.Request) {
 	if h.secure {
 		cookieName = "__Host-" + cookieName
 	}
-	tx := transaction{appID: app.ID, provider: name, redirectURI: redirectURI, productState: productState, cookieName: cookieName, browserBinding: binding, nonce: nonce, verifier: verifier, operationID: operationID, expires: h.config.Now().Add(h.config.TransactionTTL)}
-	tx.size = int64(len(state) + len(app.ID) + len(name) + len(redirectURI) + len(productState) + len(cookieName) + len(binding) + len(nonce) + len(verifier) + len(operationID))
+	tx := transaction{appID: app.ID, provider: name, redirectURI: redirectURI, productState: productState, cookieName: cookieName, browserBinding: binding, nonce: nonce, verifier: verifier, operationID: operationID, codeChallenge: challenge, expires: h.config.Now().Add(h.config.TransactionTTL)}
+	tx.size = int64(len(state) + len(app.ID) + len(name) + len(redirectURI) + len(productState) + len(cookieName) + len(binding) + len(nonce) + len(verifier) + len(operationID) + len(challenge))
 	r = withOperation(r, tx)
 	authorizationURL, err := provider.AuthorizationURL(providers.AuthorizationRequest{State: state, Nonce: nonce, CodeVerifier: verifier})
 	if err != nil {
@@ -253,8 +262,8 @@ func (h *Handler) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	resultCode := token(32)
 	created := h.config.Now()
-	entry := result{appID: tx.appID, redirectURI: tx.redirectURI, operationID: tx.operationID, provider: tx.provider, payload: payload, expires: created.Add(ResultTTL)}
-	entry.size = int64(len(payload) + len(resultCode) + len(entry.appID) + len(entry.redirectURI) + len(entry.operationID) + len(entry.provider))
+	entry := result{appID: tx.appID, redirectURI: tx.redirectURI, operationID: tx.operationID, provider: tx.provider, codeChallenge: tx.codeChallenge, payload: payload, expires: created.Add(ResultTTL)}
+	entry.size = int64(len(payload) + len(resultCode) + len(entry.appID) + len(entry.redirectURI) + len(entry.operationID) + len(entry.provider) + len(entry.codeChallenge))
 	if err := h.cache.addResult(resultCode, entry, created); err != nil {
 		if errors.Is(err, ErrCapacity) {
 			h.log(r, "result_create", "capacity_exceeded")
@@ -273,46 +282,40 @@ func (h *Handler) retrieve(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	appID, secret, basic := r.BasicAuth()
-	if !basic {
-		w.Header().Set("WWW-Authenticate", `Basic realm="uniauth"`)
-		h.fail(w, r, 401, "invalid_app", "Application authentication failed.")
-		return
-	}
-	app, err := h.authenticateApp(r.Context(), appID, secret)
-	if err != nil {
-		if errors.Is(err, apps.ErrUnauthorized) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="uniauth"`)
-			h.fail(w, r, 401, "invalid_app", "Application authentication failed.")
-		} else {
-			h.fail(w, r, 500, "internal_error", "Authentication could not be completed.", err)
+	secretAuthenticated := len(r.Header.Values("Authorization")) != 0
+	var app apps.App
+	var err error
+	if secretAuthenticated {
+		app, err = h.basicApp(r.Context(), r)
+		if err != nil {
+			h.resultAppError(w, r, err)
+			return
 		}
-		return
 	}
-	metadata := r.Context().Value(metadataKey{}).(requestMetadata)
-	metadata.appID = app.ID
-	r = r.WithContext(context.WithValue(r.Context(), metadataKey{}, metadata))
 	contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || contentType != "application/json" {
 		h.fail(w, r, 400, "invalid_request", "The result request requires application/json.")
 		return
 	}
-	var input struct {
-		Code string `json:"code"`
-	}
-	body := http.MaxBytesReader(w, r.Body, 2048)
-	decoder := json.NewDecoder(body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&input); err != nil {
+	fields, err := requestFields(http.MaxBytesReader(w, r.Body, 2048), "app_id", "code", "code_verifier")
+	_, hasAppID := fields["app_id"]
+	verifier, hasVerifier := fields["code_verifier"]
+	if err != nil || !validResultCode(fields["code"]) || (secretAuthenticated && hasAppID) || (!secretAuthenticated && (!hasAppID || !hasVerifier)) || (hasVerifier && !validPKCE(verifier, true)) {
 		h.fail(w, r, 400, "invalid_request", "The result request is invalid.")
 		return
 	}
-	if err := decoder.Decode(new(any)); !errors.Is(err, io.EOF) || !validResultCode(input.Code) {
-		h.fail(w, r, 400, "invalid_request", "The result request is invalid.")
-		return
+	if !secretAuthenticated {
+		app, err = h.publicApp(r.Context(), fields["app_id"])
+		if err != nil {
+			h.resultAppError(w, r, err)
+			return
+		}
 	}
+	metadata := r.Context().Value(metadataKey{}).(requestMetadata)
+	metadata.appID = app.ID
+	r = r.WithContext(context.WithValue(r.Context(), metadataKey{}, metadata))
 	// An accepted HTTP result remains consumed when its response is lost.
-	entry, err := h.claimResult(context.WithoutCancel(r.Context()), app.ID, input.Code)
+	entry, err := h.claimResult(context.WithoutCancel(r.Context()), app.ID, fields["code"], verifier, secretAuthenticated)
 	if err != nil {
 		h.cacheError(w, r, err)
 		return
@@ -326,6 +329,15 @@ func (h *Handler) retrieve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.log(r, "result_consume", "")
+}
+
+func (h *Handler) resultAppError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, apps.ErrUnauthorized) {
+		w.Header().Set("WWW-Authenticate", `Basic realm="uniauth"`)
+		h.fail(w, r, 401, "invalid_app", "Application authentication failed.")
+	} else {
+		h.fail(w, r, 500, "internal_error", "Authentication could not be completed.", err)
+	}
 }
 
 func (h *Handler) recheck(w http.ResponseWriter, r *http.Request, tx transaction) bool {
@@ -346,7 +358,7 @@ func (h *Handler) recheck(w http.ResponseWriter, r *http.Request, tx transaction
 }
 
 func eligible(app apps.App, provider, redirectURI string) bool {
-	return app.Enabled && slices.Contains(app.Providers, provider) && slices.Contains(app.RedirectURIs, redirectURI)
+	return app.Enabled && slices.Contains(app.Providers, provider) && apps.MatchRedirectURI(app.RedirectURIs, redirectURI) && (slices.Contains(app.AuthMethods, apps.AuthMethodSecret) || slices.Contains(app.AuthMethods, apps.AuthMethodPKCE))
 }
 
 func withOperation(r *http.Request, tx transaction) *http.Request {

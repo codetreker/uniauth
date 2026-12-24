@@ -1,19 +1,21 @@
 # API Reference
 
 UniAuth uses a small HTTP protocol for App-aware provider discovery, product
-login, and one-time identity retrieval. Products need a confidential backend with
-an App Secret. Microsoft and Google use OIDC upstream; this downstream protocol does not issue ID tokens,
-access tokens, refresh tokens, or central login sessions.
+login, and one-time identity retrieval. Products can use a confidential backend
+with an App Secret or a public client with PKCE. Microsoft and Google use OIDC
+upstream; this downstream protocol does not issue ID tokens, access tokens,
+refresh tokens, or central login sessions.
 
-[Go and JavaScript SDKs](sdks.md) implement product login and identity retrieval
-without changing the protocol. The Go SDK also provides provider discovery. They
+[Go and JavaScript SDKs](sdks.md) implement confidential product login and
+identity retrieval. The Go SDK also provides provider discovery; public clients
+use the HTTP protocol directly. They
 validate URLs and callback parameters and preserve complete identity data.
 Products retain atomic browser-bound pending-state consumption and session
 ownership. A retrieval SDK sends one POST and does not follow redirects
 or retry a consumed code.
 
 The gateway public origin requires HTTPS except for explicitly enabled loopback
-HTTP. Registered product callbacks accept HTTP or HTTPS independently.
+HTTP. Product callbacks have their own registration and matching rules.
 Authentication and Console API responses use `Cache-Control: no-store` and
 `Referrer-Policy: no-referrer`. Requests have an `X-Request-ID` for log correlation.
 Errors use this JSON shape unless an unsupported route or HTTP method is handled
@@ -27,22 +29,24 @@ by the HTTP router itself:
 
 ### Discover configured providers
 
-`POST /auth/providers` lets a confidential product backend obtain the currently
-configured login choices for its App and exact callback. Use HTTP Basic
-authentication with App ID as the username and App Secret as the password.
-Require `Content-Type: application/json` and exactly one JSON object containing
-only one `redirect_uri` field; duplicate or unknown fields are invalid. The request body is limited to 16 KiB; the callback contains
-1–2048 valid UTF-8 bytes and follows the same callback syntax and exact registered
-string matching as authorization.
+`POST /auth/providers` returns the configured login choices for an App and
+callback. Require `Content-Type: application/json` and one JSON object with
+no duplicate or unknown fields. The body is limited to 16 KiB. An enabled App
+with `secret` may use HTTP Basic with its App ID and Secret and a body containing
+only `redirect_uri`. An enabled App with `pkce` may omit `Authorization` and
+send `app_id` and `redirect_uri`:
 
 ```http
 POST /auth/providers HTTP/1.1
 Host: auth.example
-Authorization: Basic BASE64_APP_ID_COLON_SECRET
 Content-Type: application/json
 
-{"redirect_uri":"https://product.example/auth/callback"}
+{"app_id":"APP_ID","redirect_uri":"http://127.0.0.1:49152/callback"}
 ```
+
+A supplied Authorization header must be a single valid HTTP Basic credential.
+Callbacks contain 1–2048 valid UTF-8 bytes and follow the registration and
+matching rules below.
 
 A successful response is `200` with a non-null `providers` array:
 
@@ -53,14 +57,13 @@ A successful response is `200` with a non-null `providers` array:
 The array is the intersection of the current App's allowed providers and the
 service's configured provider registry, ordered `microsoft`, `google`, `github`.
 `{"providers":[]}` is a valid result when the intersection is empty. Discovery
-reads current App configuration and accepts only a currently enabled App and an
-unrevoked, current Secret; removed Apps and reset or revoked credentials stop
-working on subsequent requests.
+reads current App configuration. Disabled or removed Apps and, for Basic
+authentication, reset or revoked credentials stop working on subsequent requests.
 
 | HTTP status | Error code | Meaning |
 | --- | --- | --- |
 | `400` | `invalid_request` | Invalid JSON, content type, unsupported fields, callback syntax, or unregistered callback. |
-| `401` | `invalid_app` | Missing or invalid credentials, revoked or reset Secret, missing App, or disabled App. |
+| `401` | `invalid_app` | Invalid credentials or authentication method, revoked or reset Secret, missing App, or disabled App. |
 | `503` | `service_unavailable` | Authentication service is shutting down or unavailable. |
 | `500` | `internal_error` | Application configuration could not be read. |
 
@@ -80,8 +83,14 @@ configuration and are not an App-aware substitute.
 | --- | --- | --- |
 | `app_id` | Registered, enabled App ID. | 128 |
 | `provider` | `microsoft`, `google`, or `github`, configured on the service and allowed by the App. | 32 |
-| `redirect_uri` | Exact registered callback URL. | 2048 |
+| `redirect_uri` | Callback matching an App registration. | 2048 |
 | `state` | Random product login state bound to the initiating browser. | 2048 |
+
+An App must enable `secret` or `pkce`. Optional `code_challenge` and
+`code_challenge_method` must appear together; the challenge contains 43–128
+ASCII characters from `[A-Za-z0-9_-]` and the method must be `S256`. An App
+without `secret` must provide both. The challenge binds the resulting identity
+to the product's verifier and is separate from the gateway's upstream PKCE.
 
 On success UniAuth returns `302` to the provider and creates a ten-minute
 transaction. A separate random provider state, PKCE verifier, and OIDC nonce
@@ -123,8 +132,9 @@ Success returns `302` to the approved product callback:
 https://product.example/auth/callback?code=RESULT_CODE&state=PRODUCT_STATE
 ```
 
-Existing non-reserved callback query parameters remain present. After a valid
-transaction has been claimed, provider denial, provider failure, or result
+The redirect uses the actual callback supplied at authorization, including an
+accepted dynamic port. Existing non-reserved callback query parameters remain
+present. After a valid transaction has been claimed, provider denial, provider failure, or result
 capacity exhaustion returns the same callback with `error` and the original
 product `state`, without `code`:
 
@@ -141,25 +151,29 @@ can fail directly without redirecting to the product.
 
 ### Retrieve the identity result
 
-`POST /auth/result` accepts HTTP Basic authentication using App ID as the
-username and App Secret as the password. Require `Content-Type: application/json`
-and exactly one JSON object containing only `code`. The request body is limited
-to 2048 bytes, and the nonempty code to 512 UTF-8 bytes.
+`POST /auth/result` requires `Content-Type: application/json` and one object
+without duplicate or unknown fields. The body is limited to 2048 bytes and the
+nonempty `code` to 512 UTF-8 bytes. An enabled App with `secret` may authenticate
+with HTTP Basic using its App ID and an unrevoked Secret. Its body contains
+`code` and, for a challenge-bound result, `code_verifier`:
 
-```http
-POST /auth/result HTTP/1.1
-Host: auth.example
-Authorization: Basic BASE64_APP_ID_COLON_SECRET
-Content-Type: application/json
-
-{"code":"RESULT_CODE"}
+```json
+{"code":"RESULT_CODE","code_verifier":"VERIFIER"}
 ```
 
-UniAuth authenticates the currently enabled App and an unrevoked Secret before
-accessing the result. It atomically checks App ownership and expiry and deletes
-a valid result before writing `200` identity JSON. Wrong credentials and another
-App's request do not consume the rightful App's live result. Concurrent valid
-claims yield one successful response.
+An enabled App with `pkce` may omit `Authorization` and send all three fields:
+
+```json
+{"app_id":"APP_ID","code":"RESULT_CODE","code_verifier":"VERIFIER"}
+```
+
+A supplied Authorization header must be one valid HTTP Basic credential.
+The verifier contains 43–128 ASCII characters from `[A-Za-z0-9._~-]`.
+UniAuth compares its S256 challenge in constant time when the result is bound
+to a challenge. A result without a challenge can be consumed only with a Secret
+and without a verifier. Ownership, expiry, verifier checks, and deletion are
+atomic. Wrong credentials, another App's request, and an incorrect verifier do
+not consume the rightful live result. Concurrent valid claims yield one success.
 
 The five-minute lifetime starts when the complete payload is ready and inserted.
 A result is unavailable at or after its deadline even if cleanup has not run.
@@ -168,15 +182,16 @@ login; repeating the retrieval cannot recover the identity.
 
 | HTTP status | Error code | Meaning |
 | --- | --- | --- |
-| `400` | `invalid_request` | Invalid JSON, content type, unsupported fields, or code. |
-| `401` | `invalid_app` | Missing or invalid credentials, revoked Secret, missing App, or disabled App. |
-| `410` | `result_unavailable` | Unknown, expired, consumed, or other-App code. |
+| `400` | `invalid_request` | Invalid JSON, content type, unsupported fields, code, or verifier format. |
+| `401` | `invalid_app` | Invalid credentials or authentication method, revoked Secret, missing App, or disabled App. |
+| `410` | `result_unavailable` | Unknown, expired, consumed, other-App, or verifier-mismatched code. |
 | `503` | `service_unavailable` | Authentication service is shutting down or unavailable. |
 | `500` | `internal_error` | Application configuration could not be read. |
 
-Unavailable codes reveal no historical reason. An App must use a newly issued
-code after a failed or expired login. Products consume their pending `state` on
-success or failure and start a fresh flow when needed.
+Unavailable codes reveal no historical reason. An incorrect verifier does not
+consume a live result; an expired or consumed result requires a new login.
+Products consume their pending `state` on success or failure and start a fresh
+flow when needed.
 
 ## Identity JSON
 
@@ -499,18 +514,35 @@ a credential in the same operation:
 Omit `initial_secret` to create an App with no credentials. The response then
 contains only `app`; `secret` and `secret_id` are absent. A supplied
 `initial_secret` must be an object with valid Secret metadata; `null` is invalid.
-An App without a Secret cannot authenticate `/auth/providers` or `/auth/result`
-until its owner issues a credential through the Secret endpoint.
+An App without a Secret can use the public PKCE routes when `pkce` is enabled.
 
-`PUT /console/api/apps/{id}` accepts only the application configuration fields
-`name`, `enabled`, `redirect_uris`, and `providers`; it does not create or edit a
-Secret. App names contain 1–128 UTF-8 bytes without surrounding whitespace.
-Each App has 1–16 unique callbacks and 1–3 unique supported provider IDs. Callback
-URLs must be absolute HTTP or HTTPS URLs with a host and no user information or
-fragment. HTTP callbacks are accepted for any host without deployment opt-in.
-Callback query parameters `code`, `state`, and `error` are reserved and cannot be
-registered. Matching is against the registered string exactly; there are no
-wildcard rules.
+`PUT /console/api/apps/{id}` accepts `name`, `enabled`, `redirect_uris`,
+`providers`, and `auth_methods`; it does not create or edit a Secret. Omitted
+`auth_methods` defaults to `["secret"]` on creation and replacement. The field
+is a nonempty array of unique values from `secret`, `pkce`, and `public_native`.
+The `public_native` value is stored for native token verification, which this
+protocol does not yet expose. The protected Console App always uses `secret`.
+The current Console UI does not expose `auth_methods`; saving its App settings
+omits the field and consequently resets it to `["secret"]`.
+
+App names contain 1–128 UTF-8 bytes without surrounding whitespace. Each App
+has 1–3 unique supported provider IDs and at most 16 unique callbacks. `secret`
+or `pkce` requires at least one callback; an App with only `public_native` can
+use an empty array.
+
+Callbacks contain 1–2048 valid UTF-8 bytes, no control characters, userinfo,
+fragment, opaque URI, or reserved `code`, `state`, or `error` query parameter.
+HTTP and HTTPS require a host. Custom schemes must be lowercase, begin with a
+letter, and continue with letters, digits, `+`, `-`, or `.`. They require an
+authority or an absolute single-slash path, such as
+`com.example.app:/oauth2redirect`. The schemes `javascript`, `data`, `vbscript`,
+`blob`, `file`, `about`, `ftp`, `ws`, `wss`, `mailto`, and `tel` are prohibited.
+
+Matching uses the exact registered string, except that an HTTP callback
+registered without a port on `127.0.0.1`, `[::1]`, or `localhost` also matches
+the same host, escaped path, and query with a decimal port from 1 to 65535.
+Those host forms are distinct. All other callbacks, including loopback callbacks
+registered with a port and custom schemes, require exact matching.
 
 Secret creation and detail updates accept this JSON object:
 

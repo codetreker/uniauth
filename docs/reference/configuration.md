@@ -37,11 +37,12 @@ unavailable in the Console and cannot authorize product requests. Upstream
 Secrets are deployment credentials and are not stored in SQLite.
 
 The public origin requires HTTPS except for explicitly enabled `localhost` or
-loopback IP development addresses. Registered product callbacks independently
-accept absolute HTTP or HTTPS URLs for any host; `UNIAUTH_ALLOW_LOOPBACK_HTTP`
-does not control callbacks. The server listener uses HTTP; terminate TLS at a
-reverse proxy and configure the actual external origin. The service does not
-infer its public origin from forwarded headers.
+loopback IP development addresses. Product callbacks independently accept HTTP,
+HTTPS, and permitted custom schemes; `UNIAUTH_ALLOW_LOOPBACK_HTTP` does not
+control callbacks. The [API reference](api.md#applications-and-secrets) defines
+callback syntax and dynamic loopback port matching. The server listener uses
+HTTP; terminate TLS at a reverse proxy and configure the actual external origin.
+The service does not infer its public origin from forwarded headers.
 
 The [Docker Compose deployment reference](deployment.md) defines image publication,
 environment deployment directories, and VM-owned `.env` configuration.
@@ -54,13 +55,12 @@ browser requests with `Origin: https://auth.example`. Invalid configured domains
 IPv6 literals, scoped IPv6 addresses, and ports outside 0–65535 fail Console
 initialization. This configuration normalization does not normalize incoming
 headers: Console mutations still require exactly one canonical Origin matching
-the expected string. Registered product callback matching remains exact. The
-protected Console App
-callback preserves the configured public URL spelling, with its final slash
-removed before `/console/auth/callback` is added; the generated OAuth callback
-uses the same string. Browser navigation and mutation Origin use the canonical
-origin. This keeps accepted uppercase hosts and explicit default ports usable
-without weakening exact callback matching.
+the expected string. The protected Console App callback preserves the configured
+public URL spelling, with its final slash removed before `/console/auth/callback`
+is added; the generated OAuth callback uses the same string. Browser navigation
+and mutation Origin use the canonical origin. This keeps accepted uppercase hosts
+and explicit default ports usable. Product callbacks use the registration and
+matching rules in the API reference.
 
 The Console reserves an App during configuration editing, enable/disable updates,
 deletion, and Secret creation, detail updates, reset, and revocation. A new Secret

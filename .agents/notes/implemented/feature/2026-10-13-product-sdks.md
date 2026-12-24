@@ -28,10 +28,12 @@ state helper, and send one JSON result POST using HTTP Basic authentication.
 The gateway base origin requires HTTPS except explicitly enabled loopback HTTP.
 The original SDK policy applied that restriction to product callbacks as well.
 The [App registration options decision](2026-10-22-app-registration-options.md)
-supersedes the callback restriction: callbacks accept absolute HTTP or HTTPS URLs
-with a host independently of the base-origin option. Validated callback strings
-remain unchanged as authorization query values because callback registration
-uses exact matching.
+supersedes the SDK callback restriction: SDKs accept absolute HTTP or HTTPS
+URLs with a host independently of the base-origin option. Validated callback strings
+remain unchanged as authorization query values. The
+[public browser handover decision](../architecture/2026-12-24-public-browser-handover.md)
+adds custom schemes and dynamic loopback matching to the service; the current
+SDKs accept HTTP and HTTPS and remain confidential-backend clients.
 
 Expected-state checking does not give an SDK ownership of product storage.
 Products atomically validate and consume the pending login bound to the browser

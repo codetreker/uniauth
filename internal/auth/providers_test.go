@@ -182,12 +182,10 @@ func TestProviderDiscoveryLiveCredentials(t *testing.T) {
 
 func TestProviderDiscoveryRequiresSingleBasicCredential(t *testing.T) {
 	f := newFixture(t, nil)
-	for _, name := range []string{"missing", "bearer", "malformed", "duplicate", "unknown App", "empty ID", "empty secret", "long ID", "long secret", "wrong secret"} {
+	for _, name := range []string{"bearer", "malformed", "duplicate", "unknown App", "empty ID", "empty secret", "long ID", "long secret", "wrong secret"} {
 		t.Run(name, func(t *testing.T) {
 			r := f.providerRequest(strings.NewReader(`{}`))
 			switch name {
-			case "missing":
-				r.Header.Del("Authorization")
 			case "bearer":
 				r.Header.Set("Authorization", "Bearer private-token")
 			case "malformed":
@@ -319,7 +317,7 @@ func TestProviderDiscoveryCancellationAndClosure(t *testing.T) {
 
 func TestProviderDiscoveryPreservesReadError(t *testing.T) {
 	cause := errors.New("private transport failure")
-	_, err := providerRedirectURI(&discoveryReadHook{err: cause})
+	_, err := requestFields(&discoveryReadHook{err: cause}, "redirect_uri")
 	if !errors.Is(err, cause) {
 		t.Fatalf("provider request lost its read error: %T", err)
 	}

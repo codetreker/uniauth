@@ -2,7 +2,9 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"sync"
 	"time"
 )
@@ -10,16 +12,16 @@ import (
 type transaction struct {
 	appID, provider, redirectURI, productState  string
 	cookieName, browserBinding, nonce, verifier string
-	operationID                                 string
+	operationID, codeChallenge                  string
 	expires                                     time.Time
 	size                                        int64
 }
 
 type result struct {
-	appID, redirectURI, operationID, provider string
-	payload                                   []byte
-	expires                                   time.Time
-	size                                      int64
+	appID, redirectURI, operationID, provider, codeChallenge string
+	payload                                                  []byte
+	expires                                                  time.Time
+	size                                                     int64
 }
 
 type transientStore struct {
@@ -99,7 +101,7 @@ func (s *transientStore) addResult(code string, entry result, now time.Time) err
 	return nil
 }
 
-func (s *transientStore) takeResult(ctx context.Context, code, appID string, now time.Time) (result, error) {
+func (s *transientStore) takeResult(ctx context.Context, code, appID, codeVerifier string, secretAuthenticated bool, now time.Time) (result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -119,6 +121,17 @@ func (s *transientStore) takeResult(ctx context.Context, code, appID string, now
 	}
 	if entry.appID != appID {
 		return result{}, ErrUnavailable
+	}
+	if entry.codeChallenge == "" {
+		if !secretAuthenticated || codeVerifier != "" {
+			return result{}, ErrUnavailable
+		}
+	} else {
+		digest := sha256.Sum256([]byte(codeVerifier))
+		challenge := base64.RawURLEncoding.EncodeToString(digest[:])
+		if codeVerifier == "" || subtle.ConstantTimeCompare([]byte(challenge), []byte(entry.codeChallenge)) != 1 {
+			return result{}, ErrUnavailable
+		}
 	}
 	delete(s.results, code)
 	s.resultBytes -= entry.size

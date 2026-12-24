@@ -27,8 +27,8 @@ checks current eligibility again.
 1. Generate an unpredictable state and store it in a pending login bound to the
    initiating product browser. Both state helpers use 32 cryptographically random
    bytes encoded as unpadded Base64url.
-2. Build an authorization URL with the selected provider, exact registered
-   callback, and that state; redirect the browser there.
+2. Build an authorization URL with the selected provider, matching callback,
+   and that state; redirect the browser there.
 3. Parse the product callback against the expected state. Require a single
    matching state and exactly one nonempty `code` or `error`.
 4. Atomically validate and consume the pending login bound to that browser before
@@ -70,7 +70,9 @@ Authorization callbacks accept absolute HTTP or HTTPS URLs with a host,
 independently of the base-origin option. They reject credentials, fragments, and
 reserved `code`, `state`, or `error` query parameters.
 The validated callback's original string is retained as the `redirect_uri` query
-value, because the service matches registration strings exactly.
+value. The service matches it to a registration and permits dynamic ports for
+certain loopback callbacks; see the [API reference](api.md#applications-and-secrets).
+The SDKs do not accept custom schemes or provide public-client PKCE helpers.
 
 App IDs contain 1–128 UTF-8 bytes and no colon; Secrets contain 1–512 UTF-8 bytes.
 States and callbacks contain 1–2048 UTF-8 bytes, and result codes 1–512. Providers
