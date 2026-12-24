@@ -43,6 +43,13 @@ func (p *controlledProvider) AuthorizationURL(request providers.AuthorizationReq
 	return "https://provider.example/authorize?" + url.Values{"state": {request.State}}.Encode(), nil
 }
 
+func (p *controlledProvider) VerifyNative(ctx context.Context, request providers.NativeVerifyRequest) (providers.Identity, error) {
+	if request.IDToken != "native-token" || request.Nonce != "native-nonce" {
+		return providers.Identity{}, providers.ErrInvalidToken
+	}
+	return integrationIdentity(), nil
+}
+
 func (p *controlledProvider) Exchange(ctx context.Context, request providers.ExchangeRequest) (providers.Identity, error) {
 	if err := ctx.Err(); err != nil {
 		return providers.Identity{}, err
@@ -54,6 +61,10 @@ func (p *controlledProvider) Exchange(ctx context.Context, request providers.Exc
 	if !found || request.ExpectedNonce != authorization.Nonce || request.CodeVerifier != authorization.CodeVerifier {
 		return providers.Identity{}, errors.New("callback did not retain its authorization nonce and verifier")
 	}
+	return integrationIdentity(), nil
+}
+
+func integrationIdentity() providers.Identity {
 	verified := false
 	name := "Integration User"
 	return providers.Identity{
@@ -62,7 +73,7 @@ func (p *controlledProvider) Exchange(ctx context.Context, request providers.Exc
 		Origin: map[string]json.RawMessage{
 			"profile": json.RawMessage(profileJSON), "optional": json.RawMessage(`null`), "enabled": json.RawMessage(`false`),
 		},
-	}, nil
+	}
 }
 
 type gateway struct {
@@ -153,8 +164,13 @@ func (g *gateway) login(t *testing.T, client *uniauth.Client) string {
 
 func (g *gateway) loginProvider(t *testing.T, client *uniauth.Client, provider uniauth.Provider, tenant string) string {
 	t.Helper()
-	state := uniauth.GenerateState()
-	authorization, err := client.AuthorizationURL(uniauth.AuthorizationRequest{Provider: provider, RedirectURI: productRedirect, State: state})
+	return g.loginRequest(t, client, uniauth.AuthorizationRequest{Provider: provider, RedirectURI: productRedirect, State: uniauth.GenerateState()}, tenant)
+}
+
+func (g *gateway) loginRequest(t *testing.T, client *uniauth.Client, request uniauth.AuthorizationRequest, tenant string) string {
+	t.Helper()
+	state, provider := request.State, request.Provider
+	authorization, err := client.AuthorizationURL(request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +217,11 @@ func (g *gateway) loginProvider(t *testing.T, client *uniauth.Client, provider u
 	if err != nil {
 		t.Fatal(err)
 	}
-	if product.Scheme != "http" || product.Host != "product.example" || product.Query().Get("existing") != "preserved" {
+	expected, err := url.Parse(request.RedirectURI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if product.Scheme != expected.Scheme || product.Host != expected.Host || product.EscapedPath() != expected.EscapedPath() || product.Query().Get("existing") != expected.Query().Get("existing") {
 		t.Fatalf("product redirect changed: %s", product)
 	}
 	if _, err := uniauth.ParseCallback(product.Query(), "incorrect-state"); err == nil {

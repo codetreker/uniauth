@@ -313,3 +313,23 @@ func TestProvidersRejectsLocalErrorsBeforeSending(t *testing.T) {
 		t.Fatal("invalid local input sent an HTTP request")
 	}
 }
+
+func TestPublicProvidersRequest(t *testing.T) {
+	client, err := uniauth.New(uniauth.Config{BaseURL: "https://auth.example", AppID: "public-app", Public: true, HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("public request sent authorization")
+		}
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 2 || body["app_id"] != "public-app" || body["redirect_uri"] != "com.example:/callback" {
+			t.Errorf("public discovery request: %#v %v", body, err)
+		}
+		return response(200, "application/json", `{"providers":["google"]}`), nil
+	})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers, err := client.Providers(context.Background(), "com.example:/callback")
+	if err != nil || !reflect.DeepEqual(providers, []uniauth.Provider{uniauth.Google}) {
+		t.Fatalf("public providers: %v %v", providers, err)
+	}
+}

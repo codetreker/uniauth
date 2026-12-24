@@ -1,8 +1,8 @@
 # Go product SDK
 
 `github.com/codetreker/uniauth/sdk/go` is an independent Go 1.27.1 module with no
-external dependencies. It connects a confidential product backend to UniAuth.
-The product owns users, account linking, authorization, browser-bound pending
+external dependencies. It connects confidential backends and public native clients
+to UniAuth. The product owns users, account linking, authorization, pending
 login state, and login sessions. Keep App Secrets on the backend.
 
 The module is delivered in this repository. To consume the current source from
@@ -33,6 +33,11 @@ if err != nil {
 `BaseURL` must be an HTTPS origin, optionally ending in `/`, without credentials,
 query, fragment, or another path. `AllowLoopbackHTTP: true` permits HTTP gateway
 URLs only for localhost or loopback IPs; the service must also enable local HTTP.
+For a native public client, set `Public: true` and omit `AppSecret`. Public and
+secret credentials are mutually exclusive. Enable the corresponding `pkce` and
+`public_native` App authentication methods on the gateway. Use keyed struct
+literals for SDK configuration and requests; unkeyed literals cannot accommodate
+new fields.
 
 ## Discover configured providers
 
@@ -54,13 +59,14 @@ The gateway rechecks current App, provider, and callback eligibility when the
 browser starts authorization.
 
 The method validates the callback locally, preserves its exact string in JSON
-`redirect_uri`, and sends one context-bound `POST /auth/providers` using HTTP
-Basic App ID/Secret authentication. It never follows redirects or retries.
+`redirect_uri`, and sends one context-bound `POST /auth/providers`. Confidential
+clients use HTTP Basic App ID/Secret authentication; public clients send `app_id`
+in the JSON body without an Authorization header. It never follows redirects or retries.
 The response is limited to 16 KiB and requires a non-null `providers` array of
 unique known provider strings. Unknown response fields are tolerated; duplicate
 JSON keys and missing, null, malformed, duplicate, or unknown provider entries
 are protocol errors. Gateway and transport failures remain errors rather
-than becoming an empty slice. Keep this operation on the confidential backend.
+than becoming an empty slice.
 
 ## Start a browser login
 
@@ -84,10 +90,14 @@ state, and callback syntax, then preserves the callback string exactly as the
 `redirect_uri` query value. It contains the App ID and never the App Secret.
 The gateway checks App registration and provider availability.
 
-Callback URLs accept HTTP or HTTPS without transport opt-in, contain 1–2048
-UTF-8 bytes, and exclude user information, fragments, and reserved query keys
-`code`, `state`, and `error`. The callback must match its registered string
-exactly, including scheme, spelling, explicit ports, and existing query values.
+Callback URLs contain 1–2048 UTF-8 bytes, exclude control characters, user
+information, fragments, opaque URIs and reserved query keys `code`, `state`, and
+`error`. HTTP and HTTPS callbacks require a host. Custom schemes must be
+lowercase and use an authority (`myapp://auth/callback`) or an absolute path
+(`com.example.app:/oauth2redirect`); built-in schemes such as `file`, `javascript`,
+and `mailto` are prohibited. The gateway matches registered strings exactly,
+except that a registered HTTP loopback callback without a port accepts a valid
+dynamic port on the same host and exact path and query.
 
 ## Complete the callback
 
@@ -140,6 +150,63 @@ follows redirects or retries, and sends no idempotency header. Results belong to
 an App, expire five minutes after creation, disappear on service restart, and
 are consumed before the gateway writes the response. A failed or lost response
 requires a fresh login; retrying cannot recover a consumed identity.
+
+## Public browser login with PKCE
+
+Generate a verifier for each login and keep it with the pending state bound to
+the initiating client. The SDK stores neither value. A confidential client may
+also supply PKCE, using the same authorization and result methods.
+
+```go
+verifier, err := uniauth.GenerateCodeVerifier()
+if err != nil {
+    return err
+}
+state := uniauth.GenerateState()
+// Atomically store state and verifier with the client binding and expiry.
+authorizationURL, err := client.AuthorizationURL(uniauth.AuthorizationRequest{
+    Provider:            uniauth.Google,
+    RedirectURI:         "com.example.app:/oauth2redirect",
+    State:               state,
+    CodeChallenge:       uniauth.CodeChallengeS256(verifier),
+    CodeChallengeMethod: "S256",
+})
+if err != nil {
+    return err
+}
+// Open authorizationURL in the system browser.
+```
+
+Validate the callback and atomically consume the bound pending state as described
+above, then call `client.ResultWithPKCE(ctx, code, verifier)` with the stored
+verifier. Public clients must use this method and send `app_id`, `code` and
+`code_verifier` without an Authorization header. Confidential clients use
+Basic authentication and may omit the verifier for a result without PKCE.
+Verifiers are 43–128 ASCII characters from letters, digits, `-`, `_`, `.`, and
+`~`. The generated verifier uses 32 random bytes. Challenges use unpadded
+base64url and require `S256`. A mismatched verifier does not consume an active
+result; once successfully claimed, a result cannot be recovered or retried.
+
+## Verify native provider tokens
+
+```go
+identity, err := client.VerifyNative(ctx, uniauth.NativeVerifyRequest{
+    Provider: uniauth.Google,
+    IDToken:  idToken,
+    Nonce:    nonce,
+})
+if err != nil {
+    return err
+}
+```
+
+`VerifyNative` accepts Google and Microsoft ID tokens of 1–8192 UTF-8 bytes,
+an optional nonce of up to 512 bytes, and an optional Microsoft access token of
+up to 4096 bytes. Google does not accept an access token. Empty optional values
+are omitted. The gateway verifies the token and configured provider and returns
+the same identity and error types as result retrieval. Confidential clients use
+Basic authentication; public clients send `app_id` in JSON. Requests are sent
+once without redirects or retries. Protect tokens and verifiers from logs.
 
 ## Identity and errors
 

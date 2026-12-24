@@ -24,15 +24,16 @@ func (c *Client) Providers(ctx context.Context, redirectURI string) ([]Provider,
 		return nil, err
 	}
 	payload, _ := json.Marshal(struct {
+		AppID       string `json:"app_id,omitempty"`
 		RedirectURI string `json:"redirect_uri"`
-	}{RedirectURI: redirectURI})
+	}{AppID: c.publicAppID(), RedirectURI: redirectURI})
 	u := c.baseURL
 	u.Path = "/auth/providers"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), io.NopCloser(bytes.NewReader(payload)))
 	if err != nil {
 		return nil, &RequestError{Cause: err}
 	}
-	request.SetBasicAuth(c.appID, c.appSecret)
+	c.authenticate(request)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	response, err := c.httpClient.Do(request)
