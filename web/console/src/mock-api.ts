@@ -1,4 +1,5 @@
-import { APIError, secretInputSchema } from "./api";
+import { APIError, authMethodID, secretInputSchema } from "./api";
+import { validRedirectURI } from "./app-config";
 import type {
   Account,
   LinkedIdentity,
@@ -114,10 +115,14 @@ export const createMockAPI = (
     {
       id: "app_BVg4rKX8",
       name: "Borgee",
+      auth_methods: ["secret", "pkce", "public_native"],
       enabled: true,
       redirect_uris: [
         "https://borgee.example/auth/callback",
         "https://staging.borgee.example/auth/callback",
+        "myapp://auth/callback",
+        "com.example.app:/oauth2redirect",
+        "http://127.0.0.1/callback",
       ],
       providers: ["microsoft", "google", "github"],
       created_at: "2026-10-08T09:30:00Z",
@@ -126,6 +131,7 @@ export const createMockAPI = (
     {
       id: "app_Sf9nT2Qp",
       name: "Syntrix",
+      auth_methods: ["public_native"],
       enabled: true,
       redirect_uris: ["https://syntrix.example/auth/callback"],
       providers: ["google", "github"],
@@ -135,6 +141,7 @@ export const createMockAPI = (
     {
       id: "app_Km3cH7Wd",
       name: "Biz Table",
+      auth_methods: ["secret"],
       enabled: false,
       redirect_uris: ["https://biztable.example/auth/callback"],
       providers: ["microsoft"],
@@ -201,28 +208,23 @@ export const createMockAPI = (
     if (
       input.name.length === 0 ||
       input.providers.length === 0 ||
-      input.redirect_uris.length === 0
+      input.auth_methods.length === 0 ||
+      input.auth_methods.length > 3 ||
+      new Set(input.auth_methods).size !== input.auth_methods.length ||
+      input.auth_methods.some(
+        (method) => !authMethodID.safeParse(method).success,
+      ) ||
+      input.redirect_uris.length > 16 ||
+      new Set(input.redirect_uris).size !== input.redirect_uris.length ||
+      (input.redirect_uris.length === 0 &&
+        input.auth_methods.some((method) => method !== "public_native")) ||
+      input.redirect_uris.some((uri) => !validRedirectURI(uri))
     )
       throw new APIError(
         400,
         "invalid_input",
         "The application configuration is invalid.",
       );
-    for (const value of input.redirect_uris) {
-      const url = new URL(value);
-      if (
-        (url.protocol !== "https:" && url.protocol !== "http:") ||
-        url.username !== "" ||
-        url.password !== "" ||
-        url.hash !== "" ||
-        ["code", "state", "error"].some((key) => url.searchParams.has(key))
-      )
-        throw new APIError(
-          400,
-          "invalid_input",
-          "Callback URLs must use HTTP or HTTPS without user information, fragments, or reserved parameters.",
-        );
-    }
   };
   const validateSecret = (input: SecretInput) => {
     const parsed = secretInputSchema.safeParse(input);

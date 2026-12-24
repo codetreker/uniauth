@@ -423,3 +423,52 @@ test("preview links exact Microsoft identities and recovers from simulated outco
     await expect(page.locator(".identity-row")).toHaveCount(4);
   }
 });
+
+test("native authentication and callbacks are interactive in the mockup", async ({
+  page,
+}) => {
+  await page.goto("/console/mockup.html");
+  await page
+    .getByRole("button", { name: "New application", exact: true })
+    .click();
+  const editor = page.getByRole("dialog", { name: "Create application" });
+  await editor.getByLabel("Application name").fill("Native preview");
+  await editor.getByRole("checkbox", { name: /Public native SDK/ }).check();
+  await editor
+    .getByRole("checkbox", { name: /Confidential backend/ })
+    .uncheck();
+  await expect(
+    editor.getByLabel("Callback URLs", { exact: true }),
+  ).not.toHaveAttribute("required", "");
+  await page.screenshot({
+    path: ".tmp/mockup-native-create.png",
+    fullPage: true,
+  });
+  await editor
+    .getByRole("button", { name: "Create application", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Native preview", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(/Secret authentication is not enabled/i),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit application" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit application" });
+  await edit.getByRole("checkbox", { name: /Public native browser/ }).check();
+  const callbacks = [
+    "myapp://auth/callback",
+    "com.example.app:/oauth2redirect",
+    "http://127.0.0.1/callback",
+  ];
+  await edit
+    .getByLabel("Callback URLs", { exact: true })
+    .fill(callbacks.join("\n"));
+  await page.screenshot({
+    path: ".tmp/mockup-native-edit.png",
+    fullPage: true,
+  });
+  await edit.getByRole("button", { name: "Save changes" }).click();
+  for (const uri of callbacks)
+    await expect(page.getByText(uri, { exact: true })).toBeVisible();
+});

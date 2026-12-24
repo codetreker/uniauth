@@ -8,6 +8,7 @@ const app: Application = {
   name: "Example",
   enabled: true,
   redirect_uris: ["https://example.test/callback"],
+  auth_methods: ["secret"],
   providers: ["github"],
   created_at: "2026-10-12T09:00:00Z",
   updated_at: "2026-10-12T09:00:00Z",
@@ -210,6 +211,28 @@ describe("Console transport", () => {
     expect((await api.listApps())[0].enabled).toBe(false);
     await expect(api.listApps()).rejects.toThrow();
   });
+  it("preserves authentication methods and rejects missing, empty, or unknown methods", async () => {
+    const combined = {
+      ...app,
+      auth_methods: ["secret", "pkce", "public_native"],
+    };
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response({ apps: [combined] }))
+      .mockResolvedValueOnce(
+        response({ apps: [{ ...app, auth_methods: undefined }] }),
+      )
+      .mockResolvedValueOnce(response({ apps: [{ ...app, auth_methods: [] }] }))
+      .mockResolvedValueOnce(
+        response({ apps: [{ ...app, auth_methods: ["unknown"] }] }),
+      );
+    const api = createAPI(fetcher);
+    expect(await api.listApps()).toEqual([combined]);
+    await expect(api.listApps()).rejects.toThrow();
+    await expect(api.listApps()).rejects.toThrow();
+    await expect(api.listApps()).rejects.toThrow();
+  });
+
   it("requires explicit metadata in listings, issuance, and updates while preserving empty descriptions", async () => {
     const valid = {
       id: "secret",

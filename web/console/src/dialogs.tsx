@@ -1,8 +1,10 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { APIError, secretInputSchema } from "./api";
+import { authMethodLabels, validRedirectURI } from "./app-config";
 import type {
   Application,
+  AuthMethodID,
   AppInput,
   CreateAppInput,
   Provider,
@@ -183,6 +185,11 @@ export const AppEditor = ({
     app === "new" ? "" : app.redirect_uris.join("\n"),
   );
   const [enabled, setEnabled] = useState(app === "new" ? true : app.enabled);
+  const [methods, setMethods] = useState<AuthMethodID[]>(
+    app === "new" ? ["secret"] : app.auth_methods,
+  );
+  const requiresCallback =
+    methods.includes("secret") || methods.includes("pkce");
   const [createSecret, setCreateSecret] = useState(false);
   const [secret, setSecret] = useState<SecretInput>({
     name: "",
@@ -224,7 +231,11 @@ export const AppEditor = ({
       setError("Select at least one identity provider.");
       return;
     }
-    if (redirectURIs.length === 0) {
+    if (methods.length === 0) {
+      setError("Select at least one authentication method.");
+      return;
+    }
+    if (requiresCallback && redirectURIs.length === 0) {
       setError("Register at least one callback URL.");
       return;
     }
@@ -232,7 +243,13 @@ export const AppEditor = ({
       setError("Each callback URL must be unique.");
       return;
     }
-    if (app === "new" && createSecret) {
+    if (redirectURIs.some((uri) => !validRedirectURI(uri))) {
+      setError(
+        "Enter valid callback URLs without credentials, fragments, or reserved parameters.",
+      );
+      return;
+    }
+    if (app === "new" && methods.includes("secret") && createSecret) {
       const validation = secretInputSchema.safeParse(secret);
       if (!validation.success) {
         setError(validation.error.issues[0].message);
@@ -247,9 +264,10 @@ export const AppEditor = ({
         enabled,
         redirect_uris: redirectURIs,
         providers: selected,
+        auth_methods: methods,
       };
       await onSave(
-        app === "new" && createSecret
+        app === "new" && methods.includes("secret") && createSecret
           ? { ...input, initial_secret: secret }
           : input,
       );
@@ -286,19 +304,45 @@ export const AppEditor = ({
               onChange={(event) => setName(event.target.value)}
             />
           </label>
+          <fieldset className="provider-picker">
+            <legend>Authentication methods</legend>
+            {(Object.keys(authMethodLabels) as AuthMethodID[]).map((id) => (
+              <label key={id} className="checkbox-field">
+                <input
+                  type="checkbox"
+                  checked={methods.includes(id)}
+                  onChange={() => {
+                    setMethods((current) =>
+                      current.includes(id)
+                        ? current.filter((method) => method !== id)
+                        : [...current, id],
+                    );
+                    if (id === "secret") setCreateSecret(false);
+                  }}
+                />
+                <span>
+                  <strong>{authMethodLabels[id].title}</strong>
+                  <small>{authMethodLabels[id].description}</small>
+                </span>
+              </label>
+            ))}
+          </fieldset>
           <label className="field">
             Callback URLs
             <textarea
               aria-label="Callback URLs"
               aria-describedby={callbackHintID}
-              required
+              required={requiresCallback}
               rows={3}
               value={callbacks}
               placeholder="https://product.example/auth/callback"
               onChange={(event) => setCallbacks(event.target.value)}
             />
             <span id={callbackHintID} className="hint">
-              One HTTP or HTTPS URL per line. URLs must match exactly.
+              One URL per line. Examples: https://product.example/auth/callback,
+              myapp://auth/callback, com.example.app:/oauth2redirect, or
+              http://127.0.0.1/callback. A loopback HTTP URL without a port
+              accepts a dynamic port. Required for Secret or PKCE.
             </span>
           </label>
           <fieldset className="provider-picker">
@@ -345,7 +389,7 @@ export const AppEditor = ({
               <small>Allow new login requests and identity retrieval.</small>
             </span>
           </label>
-          {app === "new" && (
+          {app === "new" && methods.includes("secret") && (
             <section className="initial-secret">
               <label className="checkbox-field">
                 <input

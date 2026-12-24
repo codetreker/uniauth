@@ -24,6 +24,7 @@ const example: Application = {
   name: "Example",
   enabled: true,
   redirect_uris: ["https://example.test/callback"],
+  auth_methods: ["secret"],
   providers: ["github"],
   created_at: "2026-10-12T09:00:00Z",
   updated_at: "2026-10-12T09:00:00Z",
@@ -247,6 +248,7 @@ describe("OAuth Console", () => {
       name: created.name,
       enabled: true,
       redirect_uris: created.redirect_uris,
+      auth_methods: ["secret"],
       providers: ["google", "github"],
     });
     expect(
@@ -257,6 +259,156 @@ describe("OAuth Console", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Create secret" }));
     expect(screen.getByRole("dialog", { name: "Create secret" })).toBeDefined();
+  });
+
+  it("creates a native-only application without callbacks or a secret", async () => {
+    const created = {
+      ...example,
+      id: "app_native",
+      name: "Native only",
+      auth_methods: ["public_native"] as Application["auth_methods"],
+      redirect_uris: [],
+    };
+    const api = apiFixture({
+      createApp: vi.fn().mockResolvedValue({ app: created }),
+      listSecrets: vi.fn().mockResolvedValue([]),
+    });
+    render(<Console api={api} onAuthorization={completeAuthorization} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "New application" }),
+    );
+    const editor = screen.getByRole("dialog", { name: "Create application" });
+    fireEvent.change(within(editor).getByLabelText("Application name"), {
+      target: { value: created.name },
+    });
+    const secret = within(editor).getByRole("checkbox", {
+      name: /Confidential backend/,
+    });
+    const native = within(editor).getByRole("checkbox", {
+      name: /Public native SDK/,
+    });
+    expect((secret as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(native);
+    fireEvent.click(secret);
+    expect(
+      (within(editor).getByLabelText("Callback URLs") as HTMLTextAreaElement)
+        .required,
+    ).toBe(false);
+    fireEvent.click(
+      within(editor).getByRole("button", { name: "Create application" }),
+    );
+    await screen.findByRole("heading", { name: created.name });
+    expect(api.createApp).toHaveBeenCalledExactlyOnceWith({
+      name: created.name,
+      enabled: true,
+      auth_methods: ["public_native"],
+      redirect_uris: [],
+      providers: ["google", "github"],
+    });
+  });
+
+  it("requires a method and rejects invalid callback URIs before saving", async () => {
+    const api = apiFixture();
+    render(<Console api={api} onAuthorization={completeAuthorization} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "New application" }),
+    );
+    const editor = screen.getByRole("dialog", { name: "Create application" });
+    fireEvent.change(within(editor).getByLabelText("Application name"), {
+      target: { value: "Native" },
+    });
+    const secret = within(editor).getByRole("checkbox", {
+      name: /Confidential backend/,
+    });
+    fireEvent.click(secret);
+    fireEvent.click(
+      within(editor).getByRole("button", { name: "Create application" }),
+    );
+    expect(
+      await within(editor).findByText(
+        "Select at least one authentication method.",
+      ),
+    ).toBeDefined();
+    fireEvent.click(
+      within(editor).getByRole("checkbox", { name: /Public native browser/ }),
+    );
+    expect(
+      (within(editor).getByLabelText("Callback URLs") as HTMLTextAreaElement)
+        .required,
+    ).toBe(true);
+    fireEvent.change(within(editor).getByLabelText("Callback URLs"), {
+      target: { value: "javascript:/callback" },
+    });
+    fireEvent.click(
+      within(editor).getByRole("button", { name: "Create application" }),
+    );
+    expect(
+      await within(editor).findByText(/Enter valid callback URLs/),
+    ).toBeDefined();
+    expect(api.createApp).not.toHaveBeenCalled();
+  });
+
+  it("retains historical secret operations after disabling secret authentication", async () => {
+    const native = {
+      ...example,
+      auth_methods: ["pkce"] as Application["auth_methods"],
+    };
+    const api = apiFixture({ listApps: vi.fn().mockResolvedValue([native]) });
+    render(<Console api={api} onAuthorization={completeAuthorization} />);
+    await openApp();
+    expect(
+      screen.getByText(/Secret authentication is not enabled/i),
+    ).toBeDefined();
+    await screen.findByRole("button", { name: "Revoke secret sec_original" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Revoke secret sec_original" }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Revoke this secret?" });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Revoke secret" }),
+    );
+    await waitFor(() =>
+      expect(api.revokeSecret).toHaveBeenCalledExactlyOnceWith(
+        example.id,
+        "sec_original",
+      ),
+    );
+  });
+
+  it("saves combined authentication methods and native callback URIs on edit", async () => {
+    const api = apiFixture();
+    render(<Console api={api} onAuthorization={completeAuthorization} />);
+    await openApp();
+    fireEvent.click(screen.getByRole("button", { name: "Edit application" }));
+    const editor = screen.getByRole("dialog", { name: "Edit application" });
+    fireEvent.click(
+      within(editor).getByRole("checkbox", { name: /Public native browser/ }),
+    );
+    fireEvent.click(
+      within(editor).getByRole("checkbox", { name: /Public native SDK/ }),
+    );
+    const callbacks = [
+      "myapp://auth/callback",
+      "com.example.app:/oauth2redirect",
+      "http://127.0.0.1/callback",
+    ];
+    fireEvent.change(within(editor).getByLabelText("Callback URLs"), {
+      target: { value: callbacks.join("\n") },
+    });
+    fireEvent.click(
+      within(editor).getByRole("button", { name: "Save changes" }),
+    );
+    await waitFor(() =>
+      expect(api.updateApp).toHaveBeenCalledExactlyOnceWith(example.id, {
+        name: example.name,
+        enabled: true,
+        providers: example.providers,
+        auth_methods: ["secret", "pkce", "public_native"],
+        redirect_uris: callbacks,
+      }),
+    );
+    for (const uri of callbacks)
+      expect(await screen.findByText(uri)).toBeDefined();
   });
 
   it("keeps a newly created secret visible until the member explicitly saves it", async () => {

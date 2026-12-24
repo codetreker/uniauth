@@ -27,6 +27,7 @@ const initial: Application = {
   name: "Example",
   enabled: true,
   redirect_uris: ["https://example.test/callback"],
+  auth_methods: ["secret"],
   providers: ["github"],
   created_at: "2026-10-12T09:00:00Z",
   updated_at: "2026-10-12T09:00:00Z",
