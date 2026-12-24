@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { APIError } from "./api";
+import { authMethodLabels } from "./app-config";
 import { AccountAvatar, AccountView, UsersView, accountName } from "./accounts";
 import {
   AppEditor,
@@ -83,6 +84,7 @@ const appInput = (app: Application): AppInput => ({
   name: app.name,
   enabled: app.enabled,
   providers: app.providers,
+  auth_methods: app.auth_methods,
   redirect_uris: app.redirect_uris,
 });
 
@@ -1239,6 +1241,14 @@ export const Console = ({
                         </div>
                       </div>
                       <div className="detail-section">
+                        <h3>Authentication methods</h3>
+                        <div className="provider-pills">
+                          {current.auth_methods.map((id) => (
+                            <span key={id}>{authMethodLabels[id].title}</span>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="detail-section">
                         <h3>Callback URLs</h3>
                         <div className="url-list">
                           {current.redirect_uris.map((uri) => (
@@ -1246,8 +1256,9 @@ export const Console = ({
                           ))}
                         </div>
                         <p className="hint">
-                          Login requests must use an exactly registered callback
-                          URL.
+                          Callback URLs must match the registration. HTTP
+                          loopback URLs registered without a port accept a
+                          dynamic port.
                         </p>
                       </div>
                       <div className="detail-meta">
@@ -1261,34 +1272,46 @@ export const Console = ({
                       </span>
                       <h2>Connect your product</h2>
                       <p>
-                        Use the App ID and an active secret on your product
-                        backend to retrieve one-time identity results.
+                        Use the App ID with the enabled authentication methods
+                        to connect your product.
                       </p>
-                      <div className="integration-step">
-                        <span>1</span>
-                        <div>
-                          <strong>Start a login</strong>
-                          <code>GET /auth/authorize</code>
+                      {current.auth_methods.some(
+                        (method) => method === "secret" || method === "pkce",
+                      ) && (
+                        <>
+                          <div className="integration-step">
+                            <span>1</span>
+                            <div>
+                              <strong>Start a login</strong>
+                              <code>GET /auth/authorize</code>
+                            </div>
+                          </div>
+                          <div className="integration-step">
+                            <span>2</span>
+                            <div>
+                              <strong>Handle the callback</strong>
+                              <p>Verify your state and read the result code.</p>
+                            </div>
+                          </div>
+                          <div className="integration-step">
+                            <span>3</span>
+                            <div>
+                              <strong>Retrieve identity</strong>
+                              <code>POST /auth/result</code>
+                            </div>
+                          </div>
+                          <div className="note-small">
+                            Results expire after 5 minutes and can be retrieved
+                            once.
+                          </div>
+                        </>
+                      )}
+                      {current.auth_methods.includes("public_native") && (
+                        <div className="note-small">
+                          Verify a provider ID token with{" "}
+                          <code>POST /auth/native</code>.
                         </div>
-                      </div>
-                      <div className="integration-step">
-                        <span>2</span>
-                        <div>
-                          <strong>Handle the callback</strong>
-                          <p>Verify your state and read the result code.</p>
-                        </div>
-                      </div>
-                      <div className="integration-step">
-                        <span>3</span>
-                        <div>
-                          <strong>Retrieve identity</strong>
-                          <code>POST /auth/result</code>
-                        </div>
-                      </div>
-                      <div className="note-small">
-                        Results expire after 5 minutes and can be retrieved
-                        once.
-                      </div>
+                      )}
                     </aside>
                   </div>
                   <section className="panel secrets-panel">
@@ -1296,8 +1319,9 @@ export const Console = ({
                       <div>
                         <h2>App secrets</h2>
                         <p>
-                          Issue a replacement, update your product, then revoke
-                          the previous secret.
+                          {current.auth_methods.includes("secret")
+                            ? "Issue a replacement, update your product, then revoke the previous secret."
+                            : "Secret authentication is not enabled. Existing secrets can still be managed or revoked."}
                         </p>
                       </div>
                       <button
@@ -1397,7 +1421,9 @@ export const Console = ({
                                 <Icon name="key" />
                                 <p>
                                   {secretTab === "active"
-                                    ? "No active secrets. Create a secret to connect this application."
+                                    ? current.auth_methods.includes("secret")
+                                      ? "No active secrets. Create a secret to connect this application."
+                                      : "No active secrets."
                                     : "No disabled secrets. Revoked secrets appear here."}
                                 </p>
                               </div>

@@ -2,6 +2,8 @@ import { z } from "zod";
 
 export const providerID = z.enum(["microsoft", "google", "github"]);
 export type ProviderID = z.infer<typeof providerID>;
+export const authMethodID = z.enum(["secret", "pkce", "public_native"]);
+export type AuthMethodID = z.infer<typeof authMethodID>;
 const timestamp = z.iso.datetime({ offset: true });
 export const appSchema = z.object({
   id: z.string().min(1),
@@ -9,13 +11,14 @@ export const appSchema = z.object({
   enabled: z.boolean(),
   redirect_uris: z.array(z.string()),
   providers: z.array(providerID),
+  auth_methods: z.array(authMethodID).min(1),
   created_at: timestamp,
   updated_at: timestamp,
 });
 export type Application = z.infer<typeof appSchema>;
 export type AppInput = Pick<
   Application,
-  "name" | "enabled" | "redirect_uris" | "providers"
+  "name" | "enabled" | "redirect_uris" | "providers" | "auth_methods"
 >;
 export const secretInputSchema = z.object({
   name: z

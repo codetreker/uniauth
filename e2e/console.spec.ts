@@ -675,17 +675,11 @@ test("OAuth account manages applications and one-time credentials against the se
     .getByLabel("Callback URLs", { exact: true })
     .fill("https://product.example/auth/callback?code=reserved");
   await editor.getByRole("checkbox", { name: /Google/ }).check();
-  const invalid = page.waitForResponse(
-    (response) =>
-      response.url().endsWith("/console/api/apps") &&
-      response.request().method() === "POST",
-  );
   await editor
     .getByRole("button", { name: "Create application", exact: true })
     .click();
-  expect((await invalid).status()).toBe(400);
   await expect(editor.getByRole("alert")).toContainText(
-    "The application configuration or credential metadata is invalid.",
+    "Enter valid callback URLs without credentials, fragments, or reserved parameters.",
   );
   await expect(editor.getByLabel("Application name")).toHaveValue(
     "Browser product",
@@ -714,7 +708,10 @@ test("OAuth account manages applications and one-time credentials against the se
     page.getByRole("heading", { name: "Browser product", exact: true }),
   ).toBeVisible();
   await expect(
-    page.locator(".configuration .provider-pills > span"),
+    page
+      .locator(".configuration .provider-pills")
+      .first()
+      .locator(":scope > span"),
   ).toHaveCount(3);
   await expect(
     page.locator(".configuration").getByText("Not configured", { exact: true }),
@@ -1613,4 +1610,63 @@ test("account without Microsoft offers the initial link action", async ({
   await expect(
     page.getByRole("button", { name: "Link Microsoft account", exact: true }),
   ).toBeEnabled();
+});
+
+test("configures native methods and callbacks against the Console API", async ({
+  page,
+}) => {
+  await page.goto("/console/");
+  await signIn(page, "Microsoft", "User B");
+  await page
+    .getByRole("button", { name: "New application", exact: true })
+    .click();
+  const editor = page.getByRole("dialog", { name: "Create application" });
+  await editor.getByLabel("Application name").fill("Native client");
+  await editor.getByRole("checkbox", { name: /Public native SDK/ }).check();
+  await editor
+    .getByRole("checkbox", { name: /Confidential backend/ })
+    .uncheck();
+  await expect(
+    editor.getByLabel("Callback URLs", { exact: true }),
+  ).not.toHaveAttribute("required", "");
+  await page.screenshot({ path: ".tmp/app-native-create.png", fullPage: true });
+  const creation = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/console/api/apps") &&
+      response.request().method() === "POST",
+  );
+  await editor
+    .getByRole("button", { name: "Create application", exact: true })
+    .click();
+  const created = await creation;
+  expect(created.status()).toBe(201);
+  expect(created.request().postDataJSON()).toMatchObject({
+    auth_methods: ["public_native"],
+    redirect_uris: [],
+  });
+  await expect(
+    page.getByRole("heading", { name: "Native client", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText(/Secret authentication is not enabled/i),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Edit application" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit application" });
+  await edit.getByRole("checkbox", { name: /Public native browser/ }).check();
+  const callbacks = [
+    "myapp://auth/callback",
+    "com.example.app:/oauth2redirect",
+    "http://127.0.0.1/callback",
+  ];
+  await edit
+    .getByLabel("Callback URLs", { exact: true })
+    .fill(callbacks.join("\n"));
+  await page.screenshot({ path: ".tmp/app-native-edit.png", fullPage: true });
+  await edit.getByRole("button", { name: "Save changes" }).click();
+  for (const uri of callbacks)
+    await expect(page.getByText(uri, { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "Manage Native client" }).click();
+  for (const uri of callbacks)
+    await expect(page.getByText(uri, { exact: true })).toBeVisible();
 });
