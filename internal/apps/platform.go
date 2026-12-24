@@ -31,7 +31,7 @@ func (s *Store) InitializePlatform(ctx context.Context, email string) error {
 }
 
 func (s *Store) ProvisionConsole(ctx context.Context, callback string, providerNames []string) (CreatedApp, error) {
-	input := AppInput{Name: "UniAuth Console", Enabled: true, RedirectURIs: []string{callback}, Providers: providerNames}
+	input := AppInput{Name: "UniAuth Console", Enabled: true, RedirectURIs: []string{callback}, Providers: providerNames, AuthMethods: []string{AuthMethodSecret}}
 	if err := validateInput(input); err != nil {
 		return CreatedApp{}, err
 	}
@@ -46,18 +46,18 @@ func (s *Store) ProvisionConsole(ctx context.Context, callback string, providerN
 	}
 	id := stored.String
 	now := time.Now().UTC()
-	redirects, names := encodeLists(input)
+	redirects, names, methods := encodeLists(input)
 	var app App
 	if !stored.Valid {
 		id = randomToken(16)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO apps (id,owner_id,system,name,enabled,redirect_uris,providers,created_at,updated_at) VALUES (?, 'console', 1, ?, 1, ?, ?, ?, ?)`, id, input.Name, redirects, names, now.UnixNano(), now.UnixNano()); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO apps (id,owner_id,system,name,enabled,redirect_uris,providers,auth_methods,created_at,updated_at) VALUES (?, 'console', 1, ?, 1, ?, ?, ?, ?, ?)`, id, input.Name, redirects, names, methods, now.UnixNano(), now.UnixNano()); err != nil {
 			return CreatedApp{}, fmt.Errorf("create console application: %w", err)
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE platform_state SET console_app_id = ? WHERE id = 1", id); err != nil {
 			return CreatedApp{}, fmt.Errorf("record console application: %w", err)
 		}
 	} else {
-		result, err := tx.ExecContext(ctx, "UPDATE apps SET name = ?, enabled = 1, redirect_uris = ?, providers = ?, updated_at = ? WHERE id = ? AND system = 1", input.Name, redirects, names, now.UnixNano(), id)
+		result, err := tx.ExecContext(ctx, "UPDATE apps SET name = ?, enabled = 1, redirect_uris = ?, providers = ?, auth_methods = ?, updated_at = ? WHERE id = ? AND system = 1", input.Name, redirects, names, methods, now.UnixNano(), id)
 		if err != nil {
 			return CreatedApp{}, fmt.Errorf("reconcile console application: %w", err)
 		}

@@ -85,7 +85,7 @@ func newFixture(t *testing.T, modify func(*Config)) *fixture {
 		t.Fatal(err)
 	}
 	f.ownerID = owner.ID
-	input := apps.AppInput{Name: "Product", Enabled: true, RedirectURIs: []string{"https://product.example/callback?existing=preserved"}, Providers: []string{"google", "github"}}
+	input := apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: "Product", Enabled: true, RedirectURIs: []string{"https://product.example/callback?existing=preserved"}, Providers: []string{"google", "github"}}
 	f.app, err = store.Create(context.Background(), f.ownerID, apps.CreateAppInput{AppInput: input, InitialSecret: &apps.SecretInput{Name: "Auth fixture"}})
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func assertCode(t *testing.T, response *httptest.ResponseRecorder, status int, c
 func TestHTTPRedirectAndDeferredCredentialHandover(t *testing.T) {
 	f := newFixture(t, nil)
 	const redirectURI = "http://product.example:8080/callback?existing=preserved&return=%2Fhome"
-	created, err := f.store.Create(t.Context(), f.ownerID, apps.CreateAppInput{AppInput: apps.AppInput{Name: "HTTP product", Enabled: true, RedirectURIs: []string{redirectURI}, Providers: []string{"google"}}})
+	created, err := f.store.Create(t.Context(), f.ownerID, apps.CreateAppInput{AppInput: apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: "HTTP product", Enabled: true, RedirectURIs: []string{redirectURI}, Providers: []string{"google"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +482,7 @@ func TestLargeUnknownSourceAndCapacity(t *testing.T) {
 func TestDisabledOrChangedAppCannotCompleteOrClaim(t *testing.T) {
 	f := newFixture(t, nil)
 	flow := f.start("product-state")
-	input := apps.AppInput{Name: f.app.App.Name, Enabled: false, RedirectURIs: f.app.App.RedirectURIs, Providers: f.app.App.Providers}
+	input := apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: f.app.App.Name, Enabled: false, RedirectURIs: f.app.App.RedirectURIs, Providers: f.app.App.Providers}
 	if _, err := f.store.Update(context.Background(), f.ownerID, f.app.App.ID, input); err != nil {
 		t.Fatal(err)
 	}
@@ -614,7 +614,7 @@ func TestPeriodicCleanupAndTransactionByteCapacity(t *testing.T) {
 func TestAppChangedDuringProviderWork(t *testing.T) {
 	f := newFixture(t, nil)
 	f.google.exchange = func(context.Context, providers.ExchangeRequest) (providers.Identity, error) {
-		input := apps.AppInput{Name: f.app.App.Name, Enabled: true, RedirectURIs: []string{"https://product.example/new"}, Providers: []string{"google"}}
+		input := apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: f.app.App.Name, Enabled: true, RedirectURIs: []string{"https://product.example/new"}, Providers: []string{"google"}}
 		if _, err := f.store.Update(context.Background(), f.ownerID, f.app.App.ID, input); err != nil {
 			t.Error(err)
 		}

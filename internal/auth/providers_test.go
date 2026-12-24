@@ -49,7 +49,7 @@ func (f *fixture) discover(redirectURI string) *httptest.ResponseRecorder {
 
 func updateDiscoveryApp(t *testing.T, f *fixture, modify func(*apps.AppInput)) {
 	t.Helper()
-	input := apps.AppInput{Name: f.app.App.Name, Enabled: true, RedirectURIs: slices.Clone(f.app.App.RedirectURIs), Providers: slices.Clone(f.app.App.Providers)}
+	input := apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: f.app.App.Name, Enabled: true, RedirectURIs: slices.Clone(f.app.App.RedirectURIs), Providers: slices.Clone(f.app.App.Providers)}
 	modify(&input)
 	app, err := f.store.Update(t.Context(), f.ownerID, f.app.App.ID, input)
 	if err != nil {

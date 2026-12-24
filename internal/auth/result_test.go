@@ -153,7 +153,7 @@ func TestInProcessResultUsesLiveAppCredentials(t *testing.T) {
 			ctx := context.Background()
 			var secret = f.app.Secret
 			if change == "disabled" {
-				input := apps.AppInput{Name: f.app.App.Name, Enabled: false, RedirectURIs: f.app.App.RedirectURIs, Providers: f.app.App.Providers}
+				input := apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: f.app.App.Name, Enabled: false, RedirectURIs: f.app.App.RedirectURIs, Providers: f.app.App.Providers}
 				if _, err := f.store.Update(ctx, f.ownerID, f.app.App.ID, input); err != nil {
 					t.Fatal(err)
 				}
@@ -164,7 +164,7 @@ func TestInProcessResultUsesLiveAppCredentials(t *testing.T) {
 				t.Fatalf("%s credential accepted: %v", change, err)
 			}
 			if change == "disabled" {
-				input := apps.AppInput{Name: f.app.App.Name, Enabled: true, RedirectURIs: f.app.App.RedirectURIs, Providers: f.app.App.Providers}
+				input := apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: f.app.App.Name, Enabled: true, RedirectURIs: f.app.App.RedirectURIs, Providers: f.app.App.Providers}
 				if _, err := f.store.Update(ctx, f.ownerID, f.app.App.ID, input); err != nil {
 					t.Fatal(err)
 				}
