@@ -250,7 +250,7 @@ func TestStartupCleanupAndLiveRegistry(t *testing.T) {
 	if _, err := New(context.Background(), cfg, map[string]providers.Provider{}, quietLogger()); err == nil || !strings.Contains(err.Error(), "provider") {
 		t.Fatalf("empty injected registry: %v", err)
 	}
-	cfg.GitHub = Credentials{"client", "secret"}
+	cfg.GitHub = Credentials{ClientID: "client", ClientSecret: "secret"}
 	service, err := New(context.Background(), cfg, nil, quietLogger())
 	if err != nil {
 		t.Fatal(err)
@@ -466,7 +466,7 @@ func TestMiddlewarePanicAndMethods(t *testing.T) {
 	if w.Code != 500 || strings.Contains(logs.String(), "private-password") || strings.Contains(logs.String(), "PRIVATE") {
 		t.Fatalf("panic handling: %d %s", w.Code, logs.String())
 	}
-	for _, path := range []string{"/auth/authorize", "/auth/callback/github", "/auth/result", "/console/auth/callback", "/console/api/apps", "/console/index.html"} {
+	for _, path := range []string{"/auth/authorize", "/auth/callback/github", "/auth/result", "/auth/native", "/console/auth/callback", "/console/api/apps", "/console/index.html"} {
 		if operation(path) == "unknown" {
 			t.Fatalf("unclassified %s", path)
 		}
@@ -475,7 +475,7 @@ func TestMiddlewarePanicAndMethods(t *testing.T) {
 
 func TestRegistryCancellationAndMicrosoftConfiguration(t *testing.T) {
 	cfg := configForTest(t)
-	cfg.Microsoft = Credentials{"client", "secret"}
+	cfg.Microsoft = Credentials{ClientID: "client", ClientSecret: "secret"}
 	registry, err := buildRegistry(context.Background(), cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -488,7 +488,7 @@ func TestRegistryCancellationAndMicrosoftConfiguration(t *testing.T) {
 	if parsed.Query().Get("redirect_uri") != "http://localhost:8080/auth/callback/microsoft" {
 		t.Fatalf("configured origin ignored: %s", location)
 	}
-	cfg.Google = Credentials{"client", "secret"}
+	cfg.Google = Credentials{ClientID: "client", ClientSecret: "secret"}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, err := buildRegistry(ctx, cfg); !errors.Is(err, context.Canceled) {

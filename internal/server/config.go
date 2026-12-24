@@ -11,8 +11,9 @@ import (
 )
 
 type Credentials struct {
-	ClientID     string
-	ClientSecret string
+	ClientID        string
+	ClientSecret    string
+	NativeClientIDs []string
 }
 
 type Config struct {
@@ -51,6 +52,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	cfg.Microsoft = credentialPair(getenv, "MICROSOFT")
 	cfg.Google = credentialPair(getenv, "GOOGLE")
 	cfg.GitHub = credentialPair(getenv, "GITHUB")
+	if value := getenv("UNIAUTH_MICROSOFT_NATIVE_CLIENT_IDS"); value != "" {
+		cfg.Microsoft.NativeClientIDs = strings.Split(value, ",")
+	}
+	if value := getenv("UNIAUTH_GOOGLE_NATIVE_CLIENT_IDS"); value != "" {
+		cfg.Google.NativeClientIDs = strings.Split(value, ",")
+	}
 	if err := cfg.validate(); err != nil {
 		return Config{}, err
 	}
@@ -61,7 +68,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 }
 
 func credentialPair(getenv func(string) string, name string) Credentials {
-	return Credentials{getenv("UNIAUTH_" + name + "_CLIENT_ID"), getenv("UNIAUTH_" + name + "_CLIENT_SECRET")}
+	return Credentials{ClientID: getenv("UNIAUTH_" + name + "_CLIENT_ID"), ClientSecret: getenv("UNIAUTH_" + name + "_CLIENT_SECRET")}
 }
 
 func (cfg Config) validate() error {
@@ -94,6 +101,19 @@ func (cfg Config) validate() error {
 		}
 		if c.ClientID != strings.TrimSpace(c.ClientID) || c.ClientSecret != strings.TrimSpace(c.ClientSecret) {
 			return fmt.Errorf("UNIAUTH_%s credentials must not contain surrounding whitespace", entry.name)
+		}
+		if len(c.NativeClientIDs) > 0 && c.ClientID == "" {
+			return fmt.Errorf("UNIAUTH_%s_NATIVE_CLIENT_IDS requires configured provider credentials", entry.name)
+		}
+		seen := make(map[string]struct{}, len(c.NativeClientIDs))
+		for _, id := range c.NativeClientIDs {
+			if id == "" || id != strings.TrimSpace(id) {
+				return fmt.Errorf("UNIAUTH_%s_NATIVE_CLIENT_IDS must contain nonempty IDs without surrounding whitespace", entry.name)
+			}
+			if _, ok := seen[id]; ok {
+				return fmt.Errorf("UNIAUTH_%s_NATIVE_CLIENT_IDS must not contain duplicates", entry.name)
+			}
+			seen[id] = struct{}{}
 		}
 	}
 	return nil

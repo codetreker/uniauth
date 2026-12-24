@@ -10,6 +10,8 @@ import (
 )
 
 const microsoftTenant = "9188040d-6c67-4c5b-b112-36a304b66dad"
+const microsoftNativeIssuer = microsoftIssuerPrefix + microsoftTenant + "/v2.0"
+const microsoftNativeJWKS = "https://login.microsoftonline.com/consumers/discovery/v2.0/keys"
 const microsoftEnrichmentTimeout = 3 * time.Second
 
 type Microsoft struct {
@@ -17,17 +19,22 @@ type Microsoft struct {
 	profileURL        string
 	photoURL          string
 	enrichmentTimeout time.Duration
+	native            *nativeTokenVerifier
 }
 
 func NewMicrosoft(ctx context.Context, config Config) (*Microsoft, error) {
-	return newMicrosoft(ctx, config, "https://login.microsoftonline.com/common/discovery/v2.0/keys", oauth2.Endpoint{
+	return newMicrosoftWithNativeKeys(ctx, config, "https://login.microsoftonline.com/common/discovery/v2.0/keys", microsoftNativeJWKS, oauth2.Endpoint{
 		AuthURL:   "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
 		TokenURL:  "https://login.microsoftonline.com/common/oauth2/v2.0/token",
 		AuthStyle: oauth2.AuthStyleInParams,
 	}, "https://graph.microsoft.com/v1.0/me", "https://graph.microsoft.com/v1.0/me/photo/$value")
 }
 
-func newMicrosoft(_ context.Context, config Config, jwksURL string, endpoint oauth2.Endpoint, profileURL, photoURL string) (*Microsoft, error) {
+func newMicrosoft(ctx context.Context, config Config, jwksURL string, endpoint oauth2.Endpoint, profileURL, photoURL string) (*Microsoft, error) {
+	return newMicrosoftWithNativeKeys(ctx, config, jwksURL, jwksURL, endpoint, profileURL, photoURL)
+}
+
+func newMicrosoftWithNativeKeys(_ context.Context, config Config, jwksURL, nativeJWKSURL string, endpoint oauth2.Endpoint, profileURL, photoURL string) (*Microsoft, error) {
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
@@ -41,12 +48,69 @@ func newMicrosoft(_ context.Context, config Config, jwksURL string, endpoint oau
 			verifier: &microsoftVerifier{keys: keySet, clientID: config.ClientID},
 		},
 		profileURL: profileURL, photoURL: photoURL, enrichmentTimeout: microsoftEnrichmentTimeout,
+		native: &nativeTokenVerifier{issuer: microsoftNativeIssuer, keys: &microsoftKeySet{client: client, url: nativeJWKSURL}, clients: nativeClients(config)},
 	}, nil
 }
 
 func (*Microsoft) Name() string { return "microsoft" }
 func (p *Microsoft) AuthorizationURL(request AuthorizationRequest) (string, error) {
 	return p.authorization(request, oauth2.SetAuthURLParam("prompt", "select_account"))
+}
+
+func (p *Microsoft) VerifyNative(ctx context.Context, request NativeVerifyRequest) (Identity, error) {
+	verifyCtx, cancel := context.WithTimeout(ctx, p.client.Timeout)
+	identity, err := observe(verifyCtx, "native_verify", func(ctx context.Context) (Identity, error) {
+		return p.verifyNative(ctx, request)
+	})
+	cancel()
+	if err != nil {
+		return Identity{}, err
+	}
+	if request.AccessToken != "" {
+		enrichmentCtx, cancel := context.WithTimeout(ctx, p.enrichmentTimeout)
+		var unavailable []string
+		identity, unavailable = p.enrich(enrichmentCtx, request.AccessToken, identity)
+		cancel()
+		if len(unavailable) != 0 && ctx.Err() == nil {
+			warnMicrosoftEnrichment(ctx, unavailable)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Identity{}, failure("identity verification", err)
+	}
+	return identity, nil
+}
+
+func (p *Microsoft) verifyNative(ctx context.Context, request NativeVerifyRequest) (Identity, error) {
+	verified, err := p.native.verify(ctx, request)
+	if err != nil {
+		return Identity{}, err
+	}
+	fields, err := jsonObject(verified.claims)
+	if err != nil {
+		return Identity{}, nativeInvalid(err)
+	}
+	tenant, err := nonemptyString(fields["tid"])
+	if err != nil || tenant != microsoftTenant {
+		return Identity{}, nativeInvalid(errors.New("personal Microsoft tenant is required"))
+	}
+	objectID, err := nonemptyString(fields["oid"])
+	if err != nil {
+		return Identity{}, nativeInvalid(err)
+	}
+	var profile struct {
+		Email *string `json:"email"`
+		Name  *string `json:"name"`
+	}
+	if err := json.Unmarshal(verified.claims, &profile); err != nil {
+		return Identity{}, nativeInvalid(err)
+	}
+	if err := ctx.Err(); err != nil {
+		return Identity{}, failure("identity verification", err)
+	}
+	return Identity{Provider: p.Name(), ID: "msft:" + objectID + "@" + tenant,
+		Email: nilIfEmpty(profile.Email), Name: nilIfEmpty(profile.Name),
+		Origin: map[string]json.RawMessage{"id_token_claims": verified.claims}}, nil
 }
 
 func (p *Microsoft) Exchange(ctx context.Context, request ExchangeRequest) (Identity, error) {

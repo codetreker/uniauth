@@ -12,12 +12,12 @@ remain stable, and the product handover protocol must continue to work.
 
 ## Decision
 
-The shared Microsoft adapter uses fixed public-cloud `common` authorization and
+The Microsoft browser flow uses fixed public-cloud `common` authorization and
 token endpoints. It validates a GUID `tid`, the exact
 `https://login.microsoftonline.com/<tid>/v2.0` issuer, and an RS256 signature
 from a key whose issuer is either the exact public-cloud tenant template or the
 matching concrete issuer. The issuer metadata remains paired with the key; a
-matching `kid` alone is insufficient. Signing keys come only from the fixed
+matching `kid` alone is insufficient. Browser-flow signing keys come only from the fixed
 common JWKS endpoint, never a token-derived URL. All existing audience, time,
 nonce, subject, issued-at, authorized-party, and access-token-hash checks remain
 mandatory before identity publication or Graph enrichment.
@@ -46,7 +46,8 @@ rules in the [public platform decision](2026-10-13-public-oauth-platform.md).
 The [optional-profile decision](2026-11-13-microsoft-optional-profile.md) continues
 to own enrichment behavior. The [blueprint](../../../../docs/blueprint/README.md)
 owns the current architecture and the [configuration reference](../../../../docs/reference/configuration.md#provider-registration)
-owns deployment prerequisites.
+owns deployment prerequisites. The [native verification decision](2026-12-24-native-provider-verification.md)
+separately limits native Microsoft tokens to personal accounts.
 
 ## Alternatives
 

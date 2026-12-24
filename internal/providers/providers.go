@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -46,11 +47,24 @@ type Provider interface {
 	Exchange(context.Context, ExchangeRequest) (Identity, error)
 }
 
+var ErrInvalidToken = errors.New("invalid identity token")
+
+type NativeVerifyRequest struct {
+	IDToken     string
+	Nonce       string
+	AccessToken string
+}
+
+type NativeVerifier interface {
+	VerifyNative(context.Context, NativeVerifyRequest) (Identity, error)
+}
+
 type Config struct {
-	ClientID     string
-	ClientSecret string
-	RedirectURL  string
-	HTTPClient   *http.Client
+	ClientID        string
+	ClientSecret    string
+	RedirectURL     string
+	NativeClientIDs []string
+	HTTPClient      *http.Client
 }
 
 // Error exposes a safe operation label while retaining the underlying cause.
@@ -69,6 +83,13 @@ func failure(operation string, cause error) error {
 func validateConfig(config Config) error {
 	if config.ClientID == "" || config.ClientSecret == "" {
 		return errors.New("provider client ID and secret are required")
+	}
+	seen := make(map[string]bool, len(config.NativeClientIDs))
+	for _, id := range config.NativeClientIDs {
+		if id == "" || strings.TrimSpace(id) != id || seen[id] {
+			return errors.New("native client IDs must be nonempty, unpadded and unique")
+		}
+		seen[id] = true
 	}
 	redirect, err := url.Parse(config.RedirectURL)
 	if err != nil || redirect.Host == "" || redirect.User != nil || redirect.Fragment != "" || (redirect.Scheme != "https" && redirect.Scheme != "http") {
