@@ -110,7 +110,7 @@ func newGatewayWithProvider(t *testing.T, provider providers.Provider) *gateway 
 	g := &gateway{store: store, ownerID: owner.ID}
 	g.clock.Store(time.Now().UnixNano())
 	for i, destination := range []*apps.CreatedApp{&g.app, &g.other} {
-		*destination, err = store.Create(t.Context(), owner.ID, apps.CreateAppInput{AppInput: apps.AppInput{Name: fmt.Sprintf("Product %d", i), Enabled: true, RedirectURIs: []string{productRedirect}, Providers: []string{provider.Name()}}, InitialSecret: &apps.SecretInput{Name: "SDK fixture"}})
+		*destination, err = store.Create(t.Context(), owner.ID, apps.CreateAppInput{AppInput: apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: fmt.Sprintf("Product %d", i), Enabled: true, RedirectURIs: []string{productRedirect}, Providers: []string{provider.Name()}}, InitialSecret: &apps.SecretInput{Name: "SDK fixture"}})
 		if err != nil {
 			t.Fatal(err)
 		}

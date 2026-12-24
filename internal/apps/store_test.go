@@ -23,7 +23,7 @@ import (
 
 func validInput() apps.AppInput {
 	return apps.AppInput{
-		Name: "Product", Enabled: true,
+		Name: "Product", Enabled: true, AuthMethods: []string{apps.AuthMethodSecret},
 		RedirectURIs: []string{"https://product.example/auth/callback?environment=test&return=%2Fhome"},
 		Providers:    []string{"microsoft", "google", "github"},
 	}
@@ -270,6 +270,44 @@ func TestInputValidationAndExactCallbackPreservation(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, []string{uri}, updated.RedirectURIs)
 		})
+	}
+}
+
+func TestAuthenticationMethodsPersistAndValidate(t *testing.T) {
+	store := openStore(t)
+	owner := testOwnerID(t, store)
+	input := validInput()
+	input.AuthMethods = []string{apps.AuthMethodSecret, apps.AuthMethodPKCE, apps.AuthMethodPublicNative}
+	created, err := store.Create(t.Context(), owner, createInput(input))
+	require.NoError(t, err)
+	input.AuthMethods[0] = "changed"
+	require.Equal(t, []string{apps.AuthMethodSecret, apps.AuthMethodPKCE, apps.AuthMethodPublicNative}, created.App.AuthMethods)
+	stored, err := store.GetOwned(t.Context(), owner, created.App.ID)
+	require.NoError(t, err)
+	require.Equal(t, created.App.AuthMethods, stored.AuthMethods)
+	input = validInput()
+	input.AuthMethods = []string{apps.AuthMethodPublicNative}
+	input.RedirectURIs = []string{}
+	updated, err := store.Update(t.Context(), owner, created.App.ID, input)
+	require.NoError(t, err)
+	require.Equal(t, input.AuthMethods, updated.AuthMethods)
+	stored, err = store.GetOwned(t.Context(), owner, created.App.ID)
+	require.NoError(t, err)
+	require.Equal(t, updated, stored)
+	input.RedirectURIs = nil
+	_, err = store.Update(t.Context(), owner, created.App.ID, input)
+	require.ErrorIs(t, err, apps.ErrInvalid)
+	input.RedirectURIs = []string{}
+	for _, methods := range [][]string{nil, {}, {"unknown"}, {apps.AuthMethodPKCE, apps.AuthMethodPKCE}, {apps.AuthMethodSecret, apps.AuthMethodPKCE, apps.AuthMethodPublicNative, apps.AuthMethodSecret}} {
+		input.AuthMethods = methods
+		_, err := store.Update(t.Context(), owner, created.App.ID, input)
+		require.ErrorIs(t, err, apps.ErrInvalidAuthMethods)
+		require.ErrorIs(t, err, apps.ErrInvalid)
+	}
+	for _, methods := range [][]string{{apps.AuthMethodSecret}, {apps.AuthMethodPKCE}, {apps.AuthMethodPKCE, apps.AuthMethodPublicNative}} {
+		input.AuthMethods = methods
+		_, err := store.Update(t.Context(), owner, created.App.ID, input)
+		require.ErrorIs(t, err, apps.ErrInvalid)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/codetreker/uniauth/internal/providers"
 	"github.com/pressly/goose/v3"
@@ -36,6 +37,19 @@ func platformBeforeMicrosoftMigration(t *testing.T) (string, *Store, *goose.Prov
 	return path, store, migrations
 }
 
+func createV3App(t *testing.T, store *Store, ownerID, name string) CreatedApp {
+	t.Helper()
+	now := time.Now().UTC()
+	id := randomToken(16)
+	issued, digest := newCredential(SecretInput{Name: "Backend"})
+	issued.CreatedAt = now
+	_, err := store.db.ExecContext(t.Context(), `INSERT INTO apps (id, owner_id, system, name, enabled, redirect_uris, providers, created_at, updated_at) VALUES (?, ?, 0, ?, 1, '["https://example.com/callback"]', '["google","github"]', ?, ?)`, id, ownerID, name, now.UnixNano(), now.UnixNano())
+	require.NoError(t, err)
+	_, err = store.db.ExecContext(t.Context(), `INSERT INTO app_secrets (id, app_id, name, description, digest, created_at) VALUES (?, ?, ?, ?, ?, ?)`, issued.ID, id, issued.Name, issued.Description, digest, now.UnixNano())
+	require.NoError(t, err)
+	return CreatedApp{App: App{ID: id, Name: name, Enabled: true, RedirectURIs: []string{"https://example.com/callback"}, Providers: []string{"google", "github"}, AuthMethods: []string{AuthMethodSecret}, CreatedAt: now, UpdatedAt: now}, Secret: issued.Secret, SecretID: issued.ID}
+}
+
 func TestMicrosoftIdentityMigrationPreservesAccountsAndOwnership(t *testing.T) {
 	path, before, _ := platformBeforeMicrosoftMigration(t)
 	admin := platformAccount(t, before, platformIdentity("google", "google:admin", "admin@example.test", platformPointer(true)))
@@ -44,8 +58,8 @@ func TestMicrosoftIdentityMigrationPreservesAccountsAndOwnership(t *testing.T) {
 	member := platformAccount(t, before, platformIdentity("microsoft", oldMicrosoftID("member-object"), "member@example.test", nil))
 	unrelated := platformAccount(t, before, providers.Identity{Provider: "google", ID: oldMicrosoftID("unrelated")})
 	canonical := platformAccount(t, before, providers.Identity{Provider: "microsoft", ID: currentMicrosoftID("already-current")})
-	adminApp := platformCreate(t, before, admin.ID, "Admin product")
-	memberApp := platformCreate(t, before, member.ID, "Member product")
+	adminApp := createV3App(t, before, admin.ID, "Admin product")
+	memberApp := createV3App(t, before, member.ID, "Member product")
 	adminLinks, err := before.ListIdentities(t.Context(), admin.ID)
 	require.NoError(t, err)
 	memberLinks, err := before.ListIdentities(t.Context(), member.ID)
@@ -118,7 +132,7 @@ func TestMicrosoftIdentityMigrationRejectsCollisionsAtomically(t *testing.T) {
 				other = platformAccount(t, before, canonical)
 			}
 			independent := platformAccount(t, before, providers.Identity{Provider: "microsoft", ID: oldMicrosoftID("independent")})
-			app := platformCreate(t, before, first.ID, "Preserved product")
+			app := createV3App(t, before, first.ID, "Preserved product")
 			accountCount := platformCount(t, before, "accounts")
 			linkCount := platformCount(t, before, "account_identities")
 			require.NoError(t, before.Close())
@@ -141,9 +155,9 @@ func TestMicrosoftIdentityMigrationRejectsCollisionsAtomically(t *testing.T) {
 			var version int64
 			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT MAX(version_id) FROM goose_db_version WHERE is_applied = 1").Scan(&version))
 			require.EqualValues(t, 3, version)
-			owned, err := preserved.GetOwned(t.Context(), first.ID, app.App.ID)
-			require.NoError(t, err)
-			require.Equal(t, app.App, owned)
+			var name string
+			require.NoError(t, db.QueryRowContext(t.Context(), "SELECT name FROM apps WHERE id = ? AND owner_id = ? AND system = 0", app.App.ID, first.ID).Scan(&name))
+			require.Equal(t, app.App.Name, name)
 		})
 	}
 }
@@ -153,7 +167,7 @@ func TestMicrosoftIdentityMigrationRollbackPreservesLink(t *testing.T) {
 	account := platformAccount(t, store, providers.Identity{Provider: "microsoft", ID: oldMicrosoftID("object:with@separators")})
 	before, err := store.ListIdentities(t.Context(), account.ID)
 	require.NoError(t, err)
-	_, err = migrations.Up(t.Context())
+	_, err = migrations.UpTo(t.Context(), 4)
 	require.NoError(t, err)
 	current, err := store.ListIdentities(t.Context(), account.ID)
 	require.NoError(t, err)

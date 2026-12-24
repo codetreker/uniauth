@@ -2,27 +2,36 @@ package apps
 
 import (
 	"errors"
+	"fmt"
 	"time"
 )
 
 var (
-	ErrNotFound         = errors.New("app or credential not found")
-	ErrRevoked          = errors.New("app credential already revoked")
-	ErrInvalid          = errors.New("invalid application configuration")
-	ErrForbidden        = errors.New("platform administrator required")
-	ErrIdentityConflict = errors.New("identity belongs to another account")
-	ErrUnauthorized     = errors.New("invalid application credentials")
+	ErrNotFound           = errors.New("app or credential not found")
+	ErrRevoked            = errors.New("app credential already revoked")
+	ErrInvalid            = errors.New("invalid application configuration")
+	ErrInvalidAuthMethods = fmt.Errorf("%w: invalid authentication methods", ErrInvalid)
+	ErrForbidden          = errors.New("platform administrator required")
+	ErrIdentityConflict   = errors.New("identity belongs to another account")
+	ErrUnauthorized       = errors.New("invalid application credentials")
 )
 
 type Config struct {
 	Path string
 }
 
+const (
+	AuthMethodSecret       = "secret"
+	AuthMethodPKCE         = "pkce"
+	AuthMethodPublicNative = "public_native"
+)
+
 type AppInput struct {
 	Name         string   `json:"name"`
 	Enabled      bool     `json:"enabled"`
 	RedirectURIs []string `json:"redirect_uris"`
 	Providers    []string `json:"providers"`
+	AuthMethods  []string `json:"auth_methods"`
 }
 
 type Input = AppInput
@@ -43,6 +52,7 @@ type App struct {
 	Enabled      bool      `json:"enabled"`
 	RedirectURIs []string  `json:"redirect_uris"`
 	Providers    []string  `json:"providers"`
+	AuthMethods  []string  `json:"auth_methods"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
 }

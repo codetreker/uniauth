@@ -301,7 +301,7 @@ func TestConsoleProvisioningAcrossRestarts(t *testing.T) {
 		t.Fatalf("claim administrator: %+v %v", owner, err)
 	}
 	product, err := first.store.Create(ctx, owner.ID, apps.CreateAppInput{
-		AppInput:      apps.AppInput{Name: "Persistent product", Enabled: true, RedirectURIs: []string{"https://product.example/callback"}, Providers: []string{"github"}},
+		AppInput:      apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: "Persistent product", Enabled: true, RedirectURIs: []string{"https://product.example/callback"}, Providers: []string{"github"}},
 		InitialSecret: &apps.SecretInput{Name: "Backend", Description: "Restart fixture"},
 	})
 	if err != nil {

@@ -54,7 +54,7 @@ func platformAccount(t *testing.T, store *Store, identity providers.Identity) Ac
 }
 
 func platformInput(name string) CreateAppInput {
-	return CreateAppInput{AppInput: AppInput{Name: name, Enabled: true, RedirectURIs: []string{"https://example.com/callback"}, Providers: []string{"google", "github"}}, InitialSecret: &SecretInput{Name: "Backend", Description: "Product server"}}
+	return CreateAppInput{AppInput: AppInput{AuthMethods: []string{AuthMethodSecret}, Name: name, Enabled: true, RedirectURIs: []string{"https://example.com/callback"}, Providers: []string{"google", "github"}}, InitialSecret: &SecretInput{Name: "Backend", Description: "Product server"}}
 }
 
 func platformCreate(t *testing.T, store *Store, owner, name string) CreatedApp {

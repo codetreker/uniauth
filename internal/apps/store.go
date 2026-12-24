@@ -75,8 +75,8 @@ func (s *Store) Create(ctx context.Context, ownerID string, input CreateAppInput
 	}
 	id := randomToken(16)
 	now := time.Now().UTC()
-	app := App{ID: id, Name: input.Name, Enabled: input.Enabled, RedirectURIs: slices.Clone(input.RedirectURIs), Providers: slices.Clone(input.Providers), CreatedAt: now, UpdatedAt: now}
-	redirects, providers := encodeLists(input.AppInput)
+	app := App{ID: id, Name: input.Name, Enabled: input.Enabled, RedirectURIs: slices.Clone(input.RedirectURIs), Providers: slices.Clone(input.Providers), AuthMethods: slices.Clone(input.AuthMethods), CreatedAt: now, UpdatedAt: now}
+	redirects, providers, methods := encodeLists(input.AppInput)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return CreatedApp{}, fmt.Errorf("begin app creation: %w", err)
@@ -85,7 +85,7 @@ func (s *Store) Create(ctx context.Context, ownerID string, input CreateAppInput
 	if err := requireAccount(ctx, tx, ownerID); err != nil {
 		return CreatedApp{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO apps (id, name, enabled, redirect_uris, providers, created_at, updated_at, owner_id, system) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`, id, input.Name, input.Enabled, redirects, providers, now.UnixNano(), now.UnixNano(), ownerID); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO apps (id, name, enabled, redirect_uris, providers, auth_methods, created_at, updated_at, owner_id, system) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`, id, input.Name, input.Enabled, redirects, providers, methods, now.UnixNano(), now.UnixNano(), ownerID); err != nil {
 		return CreatedApp{}, fmt.Errorf("create app: %w", err)
 	}
 	created := CreatedApp{App: app}
@@ -103,7 +103,7 @@ func (s *Store) Create(ctx context.Context, ownerID string, input CreateAppInput
 	return created, nil
 }
 
-const appColumns = "id, name, enabled, redirect_uris, providers, created_at, updated_at"
+const appColumns = "id, name, enabled, redirect_uris, providers, auth_methods, created_at, updated_at"
 
 func (s *Store) Get(ctx context.Context, id string) (App, error) {
 	return scanApp(s.db.QueryRowContext(ctx, "SELECT "+appColumns+" FROM apps WHERE id = ?", id))
@@ -137,7 +137,7 @@ func (s *Store) Update(ctx context.Context, ownerID, id string, input AppInput) 
 	if err := validateInput(input); err != nil {
 		return App{}, err
 	}
-	redirects, providers := encodeLists(input)
+	redirects, providers, methods := encodeLists(input)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return App{}, fmt.Errorf("begin app update: %w", err)
@@ -148,9 +148,9 @@ func (s *Store) Update(ctx context.Context, ownerID, id string, input AppInput) 
 		return App{}, err
 	}
 	app.Name, app.Enabled = input.Name, input.Enabled
-	app.RedirectURIs, app.Providers = slices.Clone(input.RedirectURIs), slices.Clone(input.Providers)
+	app.RedirectURIs, app.Providers, app.AuthMethods = slices.Clone(input.RedirectURIs), slices.Clone(input.Providers), slices.Clone(input.AuthMethods)
 	app.UpdatedAt = time.Now().UTC()
-	if _, err := tx.ExecContext(ctx, "UPDATE apps SET name = ?, enabled = ?, redirect_uris = ?, providers = ?, updated_at = ? WHERE id = ?", input.Name, input.Enabled, redirects, providers, app.UpdatedAt.UnixNano(), id); err != nil {
+	if _, err := tx.ExecContext(ctx, "UPDATE apps SET name = ?, enabled = ?, redirect_uris = ?, providers = ?, auth_methods = ?, updated_at = ? WHERE id = ?", input.Name, input.Enabled, redirects, providers, methods, app.UpdatedAt.UnixNano(), id); err != nil {
 		return App{}, fmt.Errorf("update app: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -365,9 +365,9 @@ func scanSecret(row rowScanner) (Secret, error) {
 
 func scanApp(row rowScanner) (App, error) {
 	var app App
-	var redirects, providers string
+	var redirects, providers, methods string
 	var created, updated int64
-	if err := row.Scan(&app.ID, &app.Name, &app.Enabled, &redirects, &providers, &created, &updated); err != nil {
+	if err := row.Scan(&app.ID, &app.Name, &app.Enabled, &redirects, &providers, &methods, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return App{}, ErrNotFound
 		}
@@ -379,14 +379,18 @@ func scanApp(row rowScanner) (App, error) {
 	if err := json.Unmarshal([]byte(providers), &app.Providers); err != nil {
 		return App{}, fmt.Errorf("decode app providers: %w", err)
 	}
+	if err := json.Unmarshal([]byte(methods), &app.AuthMethods); err != nil {
+		return App{}, fmt.Errorf("decode app authentication methods: %w", err)
+	}
 	app.CreatedAt, app.UpdatedAt = time.Unix(0, created).UTC(), time.Unix(0, updated).UTC()
 	return app, nil
 }
 
-func encodeLists(input AppInput) (string, string) {
+func encodeLists(input AppInput) (string, string, string) {
 	redirects, _ := json.Marshal(input.RedirectURIs)
 	providers, _ := json.Marshal(input.Providers)
-	return string(redirects), string(providers)
+	methods, _ := json.Marshal(input.AuthMethods)
+	return string(redirects), string(providers), string(methods)
 }
 
 func requireOwnedApp(ctx context.Context, tx *sql.Tx, ownerID, appID string) error {

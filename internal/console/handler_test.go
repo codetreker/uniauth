@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -512,6 +513,68 @@ func TestOriginCSRFAndStrictInput(t *testing.T) {
 		response := httptest.NewRecorder()
 		e.mux.ServeHTTP(response, req)
 		requireStatus(t, response, http.StatusForbidden)
+	}
+}
+
+func TestAppAuthenticationMethods(t *testing.T) {
+	e := newTestConsole(t, nil)
+	e.login(t)
+	response := e.request("POST", "/console/api/apps", appBody, nil)
+	requireStatus(t, response, http.StatusCreated)
+	created := decodeResponse[apps.CreatedApp](t, response)
+	if !slices.Equal(created.App.AuthMethods, []string{apps.AuthMethodSecret}) {
+		t.Fatalf("omitted methods on create = %v", created.App.AuthMethods)
+	}
+	path := "/console/api/apps/" + created.App.ID
+	for _, tc := range []struct {
+		name, body string
+		methods    []string
+	}{
+		{"combined", `{"name":"Product A","enabled":true,"redirect_uris":["com.example.app:/callback"],"providers":["github"],"auth_methods":["secret","pkce","public_native"]}`, []string{apps.AuthMethodSecret, apps.AuthMethodPKCE, apps.AuthMethodPublicNative}},
+		{"native only", `{"name":"Product A","enabled":true,"redirect_uris":[],"providers":["github"],"auth_methods":["public_native"]}`, []string{apps.AuthMethodPublicNative}},
+		{"omitted", appBody, []string{apps.AuthMethodSecret}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := e.request("PUT", path, tc.body, nil)
+			requireStatus(t, response, http.StatusOK)
+			updated := decodeResponse[apps.App](t, response)
+			if !slices.Equal(updated.AuthMethods, tc.methods) {
+				t.Fatalf("updated methods = %v, want %v", updated.AuthMethods, tc.methods)
+			}
+			response = e.request("GET", path, "", nil)
+			requireStatus(t, response, http.StatusOK)
+			if got := decodeResponse[apps.App](t, response).AuthMethods; !slices.Equal(got, tc.methods) {
+				t.Fatalf("stored methods = %v, want %v", got, tc.methods)
+			}
+			response = e.request("GET", "/console/api/apps", "", nil)
+			requireStatus(t, response, http.StatusOK)
+			listed := decodeResponse[struct{ Apps []apps.App }](t, response)
+			if len(listed.Apps) != 1 || !slices.Equal(listed.Apps[0].AuthMethods, tc.methods) {
+				t.Fatalf("listed apps = %+v", listed.Apps)
+			}
+		})
+	}
+	for _, value := range []string{`null`, `[]`, `["unknown"]`, `["secret","secret"]`, `"secret"`, `[null]`} {
+		t.Run("invalid "+value, func(t *testing.T) {
+			body := strings.TrimSuffix(appBody, "}") + `,"auth_methods":` + value + `}`
+			for _, request := range []struct{ method, path string }{{"POST", "/console/api/apps"}, {"PUT", path}} {
+				response := e.request(request.method, request.path, body, nil)
+				requireStatus(t, response, http.StatusBadRequest)
+				if code := decodeResponse[struct{ Error struct{ Code string } }](t, response).Error.Code; code != "invalid_request" {
+					t.Fatalf("error code = %q", code)
+				}
+			}
+			response := e.request("GET", path, "", nil)
+			requireStatus(t, response, http.StatusOK)
+			if got := decodeResponse[apps.App](t, response).AuthMethods; !slices.Equal(got, []string{apps.AuthMethodSecret}) {
+				t.Fatalf("invalid update changed methods: %v", got)
+			}
+		})
+	}
+	response = e.request("POST", "/console/api/apps", `{"name":"Native","enabled":true,"redirect_uris":[],"providers":["github"],"auth_methods":["public_native"]}`, nil)
+	requireStatus(t, response, http.StatusCreated)
+	if got := decodeResponse[apps.CreatedApp](t, response).App.AuthMethods; !slices.Equal(got, []string{apps.AuthMethodPublicNative}) {
+		t.Fatalf("native create methods = %v", got)
 	}
 }
 

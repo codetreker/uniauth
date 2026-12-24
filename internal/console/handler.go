@@ -30,6 +30,23 @@ type Handler struct {
 
 type sessionContextKey struct{}
 
+type appInput struct {
+	apps.AppInput
+	AuthMethods json.RawMessage `json:"auth_methods"`
+}
+
+func (input appInput) app() (apps.AppInput, error) {
+	app := input.AppInput
+	if len(input.AuthMethods) == 0 {
+		app.AuthMethods = []string{apps.AuthMethodSecret}
+		return app, nil
+	}
+	if err := json.Unmarshal(input.AuthMethods, &app.AuthMethods); err != nil || app.AuthMethods == nil {
+		return apps.AppInput{}, apps.ErrInvalidAuthMethods
+	}
+	return app, nil
+}
+
 type secretInput struct {
 	Name        string          `json:"name"`
 	Description json.RawMessage `json:"description"`
@@ -139,13 +156,17 @@ func (h *Handler) apps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		apps.AppInput
+		appInput
 		InitialSecret json.RawMessage `json:"initial_secret"`
 	}
 	if !readJSON(w, r, &input) {
 		return
 	}
-	creation := apps.CreateAppInput{AppInput: input.AppInput}
+	app, err := input.app()
+	if storeError(w, err) {
+		return
+	}
+	creation := apps.CreateAppInput{AppInput: app}
 	if len(input.InitialSecret) != 0 {
 		var secret *secretInput
 		decoder := json.NewDecoder(bytes.NewReader(input.InitialSecret))
@@ -176,11 +197,15 @@ func (h *Handler) app(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, app)
 		}
 	case http.MethodPut:
-		var input apps.AppInput
+		var input appInput
 		if !readJSON(w, r, &input) {
 			return
 		}
-		app, err := h.store.Update(r.Context(), requestSession(r).accountID, id, input)
+		appInput, err := input.app()
+		if storeError(w, err) {
+			return
+		}
+		app, err := h.store.Update(r.Context(), requestSession(r).accountID, id, appInput)
 		if !storeError(w, err) {
 			writeJSON(w, http.StatusOK, app)
 		}
@@ -283,6 +308,8 @@ func storeError(w http.ResponseWriter, err error) bool {
 		writeError(w, http.StatusForbidden, "forbidden", "Administrator authority is required.")
 	case errors.Is(err, apps.ErrIdentityConflict):
 		writeError(w, http.StatusConflict, "identity_conflict", "This login identity belongs to another account.")
+	case errors.Is(err, apps.ErrInvalidAuthMethods):
+		writeError(w, http.StatusBadRequest, "invalid_request", "The application authentication methods are invalid.")
 	case errors.Is(err, apps.ErrInvalid):
 		writeError(w, http.StatusBadRequest, "invalid_input", "The application configuration or credential metadata is invalid.")
 	case errors.Is(err, apps.ErrNotFound):

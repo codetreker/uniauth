@@ -20,7 +20,7 @@ func updateDiscoveryApp(t *testing.T, g *gateway, input apps.AppInput) {
 }
 
 func discoveryInput(g *gateway) apps.AppInput {
-	return apps.AppInput{Name: g.app.App.Name, Enabled: g.app.App.Enabled, RedirectURIs: g.app.App.RedirectURIs, Providers: g.app.App.Providers}
+	return apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: g.app.App.Name, Enabled: g.app.App.Enabled, RedirectURIs: g.app.App.RedirectURIs, Providers: g.app.App.Providers}
 }
 
 func TestGoSDKProviderDiscoveryAgainstGateway(t *testing.T) {
