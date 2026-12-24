@@ -1,4 +1,4 @@
-// Package uniauth connects confidential product backends to the UniAuth login
+// Package uniauth connects product clients to the UniAuth login
 // gateway. Products own browser-bound login state, users, and login sessions.
 package uniauth
 
@@ -27,6 +27,7 @@ type Config struct {
 	BaseURL           string
 	AppID             string
 	AppSecret         string
+	Public            bool
 	AllowLoopbackHTTP bool
 	// HTTPClient is copied; its transport, cookie jar, and timeout remain in use.
 	// Redirects are disabled on the copy. A nil client selects a 30-second timeout.
@@ -38,11 +39,12 @@ type Client struct {
 	baseURL    url.URL
 	appID      string
 	appSecret  string
+	public     bool
 	httpClient http.Client
 }
 
-// New requires an HTTPS origin and valid App credentials. Loopback HTTP requires
-// explicit opt-in for the gateway URL.
+// New requires an HTTPS origin and App ID. Confidential clients require an
+// App Secret; public clients must omit it. Loopback HTTP requires explicit opt-in.
 func New(config Config) (*Client, error) {
 	baseURL, err := validateBaseURL(config.BaseURL, config.AllowLoopbackHTTP)
 	if err != nil {
@@ -51,7 +53,10 @@ func New(config Config) (*Client, error) {
 	if !validValue(config.AppID, 128) || strings.Contains(config.AppID, ":") {
 		return nil, errors.New("uniauth: App ID requires 1 to 128 UTF-8 bytes without a colon")
 	}
-	if !validValue(config.AppSecret, 512) {
+	if config.Public && config.AppSecret != "" {
+		return nil, errors.New("uniauth: public clients cannot use an App Secret")
+	}
+	if !config.Public && !validValue(config.AppSecret, 512) {
 		return nil, errors.New("uniauth: App Secret requires 1 to 512 UTF-8 bytes")
 	}
 	httpClient := http.Client{Timeout: 30 * time.Second}
@@ -61,7 +66,7 @@ func New(config Config) (*Client, error) {
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
-	return &Client{baseURL: *baseURL, appID: config.AppID, appSecret: config.AppSecret, httpClient: httpClient}, nil
+	return &Client{baseURL: *baseURL, appID: config.AppID, appSecret: config.AppSecret, public: config.Public, httpClient: httpClient}, nil
 }
 
 // GenerateState returns 32 cryptographically random bytes encoded as unpadded
@@ -73,9 +78,11 @@ func GenerateState() string {
 }
 
 type AuthorizationRequest struct {
-	Provider    Provider
-	RedirectURI string
-	State       string
+	Provider            Provider
+	RedirectURI         string
+	State               string
+	CodeChallenge       string
+	CodeChallengeMethod string
 }
 
 // AuthorizationURL validates the request locally and preserves RedirectURI as
@@ -90,9 +97,22 @@ func (c *Client) AuthorizationURL(request AuthorizationRequest) (string, error) 
 	if !validValue(request.State, 2048) {
 		return "", errors.New("uniauth: state requires 1 to 2048 UTF-8 bytes")
 	}
+	if request.CodeChallenge != "" || request.CodeChallengeMethod != "" {
+		if !validCodeChallenge(request.CodeChallenge) || request.CodeChallengeMethod != "S256" {
+			return "", errors.New("uniauth: PKCE requires a valid challenge and S256 method")
+		}
+	}
+	if c.public && request.CodeChallenge == "" {
+		return "", errors.New("uniauth: public authorization requires PKCE")
+	}
 	u := c.baseURL
 	u.Path = "/auth/authorize"
-	u.RawQuery = url.Values{"app_id": {c.appID}, "provider": {string(request.Provider)}, "redirect_uri": {request.RedirectURI}, "state": {request.State}}.Encode()
+	query := url.Values{"app_id": {c.appID}, "provider": {string(request.Provider)}, "redirect_uri": {request.RedirectURI}, "state": {request.State}}
+	if request.CodeChallenge != "" {
+		query.Set("code_challenge", request.CodeChallenge)
+		query.Set("code_challenge_method", request.CodeChallengeMethod)
+	}
+	u.RawQuery = query.Encode()
 	return u.String(), nil
 }
 
@@ -116,6 +136,23 @@ type Identity struct {
 // The gateway consumes a valid result before responding; a lost response requires
 // a new login. Context, transport, and body errors retain their original causes.
 func (c *Client) Retrieve(ctx context.Context, code string) (*Identity, error) {
+	if c.public {
+		return nil, errors.New("uniauth: public clients must use ResultWithPKCE")
+	}
+	return c.retrieve(ctx, code, "")
+}
+
+// ResultWithPKCE retrieves a result using the same one-time semantics as Retrieve.
+// Public clients require a verifier; confidential clients may omit it for results
+// that were created without PKCE.
+func (c *Client) ResultWithPKCE(ctx context.Context, code, codeVerifier string) (*Identity, error) {
+	if (c.public || codeVerifier != "") && !validCodeVerifier(codeVerifier) {
+		return nil, errors.New("uniauth: invalid PKCE verifier")
+	}
+	return c.retrieve(ctx, code, codeVerifier)
+}
+
+func (c *Client) retrieve(ctx context.Context, code, codeVerifier string) (*Identity, error) {
 	if ctx == nil {
 		return nil, errors.New("uniauth: retrieval context is required")
 	}
@@ -123,8 +160,10 @@ func (c *Client) Retrieve(ctx context.Context, code string) (*Identity, error) {
 		return nil, errors.New("uniauth: result code requires 1 to 512 UTF-8 bytes")
 	}
 	payload, _ := json.Marshal(struct {
-		Code string `json:"code"`
-	}{Code: code})
+		AppID        string `json:"app_id,omitempty"`
+		Code         string `json:"code"`
+		CodeVerifier string `json:"code_verifier,omitempty"`
+	}{AppID: c.publicAppID(), Code: code, CodeVerifier: codeVerifier})
 	u := c.baseURL
 	u.Path = "/auth/result"
 	// A streaming reader leaves GetBody nil. Even transports that use replayable
@@ -133,7 +172,7 @@ func (c *Client) Retrieve(ctx context.Context, code string) (*Identity, error) {
 	if err != nil {
 		return nil, &RequestError{Cause: err}
 	}
-	request.SetBasicAuth(c.appID, c.appSecret)
+	c.authenticate(request)
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Accept", "application/json")
 	response, err := c.httpClient.Do(request)
@@ -146,4 +185,17 @@ func (c *Client) Retrieve(ctx context.Context, code string) (*Identity, error) {
 		return nil, &ProtocolError{StatusCode: response.StatusCode, RequestID: response.Header.Get("X-Request-ID"), Reason: "response_body", Cause: cause}
 	}
 	return parseResponse(response.StatusCode, response.Header, body)
+}
+
+func (c *Client) publicAppID() string {
+	if c.public {
+		return c.appID
+	}
+	return ""
+}
+
+func (c *Client) authenticate(request *http.Request) {
+	if !c.public {
+		request.SetBasicAuth(c.appID, c.appSecret)
+	}
 }
