@@ -7,6 +7,8 @@ import {
   CallbackError,
   ProtocolError,
   createClient,
+  codeChallengeS256,
+  generateCodeVerifier,
   generateState,
   parseCallback,
 } from "../dist/index.js";
@@ -649,4 +651,373 @@ test("concurrent retrieval exposes one-time consumption without local serializat
     },
   );
   assert.equal(requests, 2);
+});
+
+test("custom and loopback callbacks preserve the exact supplied URI", () => {
+  const client = createClient(config);
+  for (const redirectURI of [
+    "com.example.app:/oauth2redirect?tag=a%2fb",
+    "myapp://auth/callback?tag=a%2fb",
+    "http://127.0.0.1:49152/callback?tag=1",
+    "http://[::1]:49152/callback",
+  ]) {
+    const url = new URL(
+      client.authorizationURL({ provider: "google", redirectURI, state: "s" }),
+    );
+    assert.equal(url.searchParams.get("redirect_uri"), redirectURI);
+  }
+  for (const redirectURI of [
+    "MyApp://auth/callback",
+    "myapp:opaque",
+    "myapp://user@auth/callback",
+    "myapp:/callback#fragment",
+    "myapp:/callback?%63ode=reserved",
+    "myapp:/callback?key=1;other=2",
+    "data:/callback",
+    "javascript://auth/callback",
+    "file:///callback",
+    "mailto:/callback",
+  ]) {
+    assert.throws(
+      () =>
+        client.authorizationURL({
+          provider: "google",
+          redirectURI,
+          state: "s",
+        }),
+      TypeError,
+      redirectURI,
+    );
+  }
+});
+
+test("PKCE helpers implement S256 and validate verifier bounds", () => {
+  const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+  assert.equal(
+    codeChallengeS256(verifier),
+    "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+  );
+  const generated = Array.from({ length: 64 }, generateCodeVerifier);
+  assert.equal(new Set(generated).size, generated.length);
+  for (const value of generated) {
+    assert.match(value, /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(Buffer.from(value, "base64url").length, 32);
+  }
+  assert.doesNotThrow(() => codeChallengeS256("a".repeat(128)));
+  assert.doesNotThrow(() => codeChallengeS256("a".repeat(41) + ".~"));
+  for (const invalid of [
+    "a".repeat(42),
+    "a".repeat(129),
+    "a".repeat(42) + "+",
+    "é".repeat(43),
+    "",
+  ]) {
+    assert.throws(() => codeChallengeS256(invalid), TypeError);
+  }
+});
+
+test("client mode and authorization PKCE options are validated", () => {
+  for (const options of [
+    { baseURL: config.baseURL, appID: config.appID },
+    { ...config, public: true },
+    { ...config, public: "true" },
+    { baseURL: config.baseURL, appID: config.appID, public: false },
+    {
+      baseURL: config.baseURL,
+      appID: config.appID,
+      public: true,
+      appSecret: "secret",
+    },
+  ])
+    assert.throws(() => createClient(options), TypeError);
+  const client = createClient({
+    baseURL: config.baseURL,
+    appID: config.appID,
+    public: true,
+  });
+  const base = {
+    provider: "google",
+    redirectURI: "com.example.app:/callback",
+    state: "state",
+  };
+  const challenge = "a".repeat(43);
+  const url = new URL(
+    client.authorizationURL({
+      ...base,
+      codeChallenge: challenge,
+      codeChallengeMethod: "S256",
+    }),
+  );
+  assert.equal(url.searchParams.get("code_challenge"), challenge);
+  assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+  for (const options of [
+    { codeChallenge: challenge },
+    { codeChallengeMethod: "S256" },
+    { codeChallenge: "a".repeat(42), codeChallengeMethod: "S256" },
+    { codeChallenge: "a".repeat(129), codeChallengeMethod: "S256" },
+    { codeChallenge: "a".repeat(42) + ".", codeChallengeMethod: "S256" },
+    { codeChallenge: challenge, codeChallengeMethod: "plain" },
+  ])
+    assert.throws(
+      () => client.authorizationURL({ ...base, ...options }),
+      TypeError,
+    );
+});
+
+test("public and confidential PKCE retrieval send their distinct protocol credentials", async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    requests.push({ url, ...options });
+    return jsonResponse();
+  };
+  const secretClient = createClient({ ...config, fetch });
+  const publicClient = createClient({
+    baseURL: config.baseURL,
+    appID: config.appID,
+    public: true,
+    fetch,
+  });
+  const verifier = "a".repeat(42) + "~";
+  assert.equal(
+    (await secretClient.retrieve("secret-code", { codeVerifier: verifier }))
+      .rawJSON,
+    identityJSON,
+  );
+  assert.equal(
+    (await publicClient.retrieve("public-code", { codeVerifier: verifier }))
+      .rawJSON,
+    identityJSON,
+  );
+  assert.equal(requests[0].url, "https://auth.example/auth/result");
+  assert.equal(
+    requests[0].headers.Authorization,
+    `Basic ${Buffer.from("product:secret").toString("base64")}`,
+  );
+  assert.deepEqual(JSON.parse(requests[0].body), {
+    code: "secret-code",
+    code_verifier: verifier,
+  });
+  assert.equal(requests[1].url, "https://auth.example/auth/result");
+  assert.equal(requests[1].headers.Authorization, undefined);
+  assert.deepEqual(JSON.parse(requests[1].body), {
+    app_id: "product",
+    code: "public-code",
+    code_verifier: verifier,
+  });
+  for (const invalid of [
+    undefined,
+    "",
+    "a".repeat(42),
+    "a".repeat(129),
+    "a".repeat(42) + "+",
+  ]) {
+    await assert.rejects(
+      publicClient.retrieve("code", { codeVerifier: invalid }),
+      TypeError,
+    );
+  }
+  await assert.rejects(
+    secretClient.retrieve("code", { codeVerifier: "short" }),
+    TypeError,
+  );
+  assert.equal(requests.length, 2);
+});
+
+test("provider discovery authenticates each client and validates bounded responses", async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    requests.push({ url, ...options });
+    return jsonResponse('{"providers":["microsoft","google","github"]}');
+  };
+  const secretClient = createClient({ ...config, fetch });
+  const publicClient = createClient({
+    baseURL: config.baseURL,
+    appID: config.appID,
+    public: true,
+    fetch,
+  });
+  const callback = "http://127.0.0.1:49152/callback";
+  assert.deepEqual(await secretClient.providers(callback), [
+    "microsoft",
+    "google",
+    "github",
+  ]);
+  assert.deepEqual(await publicClient.providers(callback), [
+    "microsoft",
+    "google",
+    "github",
+  ]);
+  assert.equal(requests[0].url, "https://auth.example/auth/providers");
+  assert.equal(
+    requests[0].headers.Authorization,
+    `Basic ${Buffer.from("product:secret").toString("base64")}`,
+  );
+  assert.deepEqual(JSON.parse(requests[0].body), { redirect_uri: callback });
+  assert.equal(requests[1].headers.Authorization, undefined);
+  assert.deepEqual(JSON.parse(requests[1].body), {
+    app_id: "product",
+    redirect_uri: callback,
+  });
+  for (const body of [
+    "{}",
+    '{"providers":null}',
+    '{"providers":["google","google"]}',
+    '{"providers":["future"]}',
+    '{"providers":[null]}',
+    JSON.stringify({ providers: [], padding: "a".repeat(16 * 1024) }),
+  ]) {
+    const client = createClient({
+      ...config,
+      fetch: async () => jsonResponse(body),
+    });
+    await assert.rejects(client.providers(callback), ProtocolError);
+  }
+  const client = createClient({
+    ...config,
+    fetch: async () => jsonResponse('{"providers":[]}'),
+  });
+  assert.deepEqual(await client.providers("myapp:/callback"), []);
+  const failure = createClient({
+    ...config,
+    fetch: async () =>
+      jsonResponse('{"error":{"code":"invalid_app","message":"Failed."}}', 401),
+  });
+  await assert.rejects(
+    failure.providers(callback),
+    (error) => error instanceof APIError && error.code === "invalid_app",
+  );
+});
+
+test("native verification maps requests and preserves identity and service errors", async () => {
+  const requests = [];
+  const payload = JSON.stringify({
+    provider: "microsoft",
+    id: "msft:id",
+    email: null,
+    email_verified: false,
+    name: null,
+    avatar_url: null,
+    origin: { id_token_claims: { unknown: false } },
+  });
+  const fetch = async (url, options) => {
+    requests.push({ url, ...options });
+    return jsonResponse(
+      JSON.parse(options.body).provider === "google"
+        ? payload.replace('"provider":"microsoft"', '"provider":"google"')
+        : payload,
+    );
+  };
+  const secretClient = createClient({ ...config, fetch });
+  const publicClient = createClient({
+    baseURL: config.baseURL,
+    appID: config.appID,
+    public: true,
+    fetch,
+  });
+  assert.equal(
+    (
+      await secretClient.verifyNative({
+        provider: "microsoft",
+        idToken: "id",
+        nonce: "nonce",
+        accessToken: "access",
+      })
+    ).rawJSON,
+    payload,
+  );
+  assert.equal(
+    (await publicClient.verifyNative({ provider: "google", idToken: "id" }))
+      .provider,
+    "google",
+  );
+  assert.equal(requests[0].url, "https://auth.example/auth/native");
+  assert.equal(
+    requests[0].headers.Authorization,
+    `Basic ${Buffer.from("product:secret").toString("base64")}`,
+  );
+  assert.deepEqual(JSON.parse(requests[0].body), {
+    provider: "microsoft",
+    id_token: "id",
+    nonce: "nonce",
+    access_token: "access",
+  });
+  assert.equal(requests[1].headers.Authorization, undefined);
+  assert.deepEqual(JSON.parse(requests[1].body), {
+    app_id: "product",
+    provider: "google",
+    id_token: "id",
+  });
+  for (const request of [
+    { provider: "github", idToken: "id" },
+    { provider: "google", idToken: "" },
+    { provider: "google", idToken: "x".repeat(8193) },
+    { provider: "google", idToken: "id", nonce: "" },
+    { provider: "microsoft", idToken: "id", nonce: "x".repeat(513) },
+    { provider: "microsoft", idToken: "id", accessToken: "x".repeat(4097) },
+    { provider: "google", idToken: "id", accessToken: "access" },
+  ])
+    await assert.rejects(publicClient.verifyNative(request), TypeError);
+  assert.equal(requests.length, 2);
+  const failure = createClient({
+    ...config,
+    fetch: async () =>
+      jsonResponse(
+        '{"error":{"code":"invalid_token","message":"Invalid token."}}',
+        401,
+      ),
+  });
+  await assert.rejects(
+    failure.verifyNative({ provider: "google", idToken: "id" }),
+    (error) => error instanceof APIError && error.code === "invalid_token",
+  );
+});
+
+test("provider response limit cancels an oversized streaming body", async () => {
+  let cancelled = false;
+  let chunks = 0;
+  const client = createClient({
+    ...config,
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          pull(controller) {
+            chunks++;
+            if (chunks <= 4) controller.enqueue(new Uint8Array(9000));
+            else controller.close();
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+        { headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  await assert.rejects(client.providers("myapp:/callback"), ProtocolError);
+  assert.equal(cancelled, true);
+  assert.ok(chunks <= 3);
+});
+
+test("custom callback parsing follows gateway authority and decoded path rules", () => {
+  const client = createClient(config);
+  const authorize = (redirectURI) =>
+    client.authorizationURL({ provider: "google", redirectURI, state: "s" });
+  for (const uri of [
+    "myapp://auth:65536/cb",
+    "myapp://[fe80::1%25en0]/callback",
+    "myapp:///path",
+    "myapp://[fe80::1%25bad%5b]/callback",
+    "myapp://app name/callback",
+    "myapp://a]b/callback",
+    "myapp:/path??code=x",
+  ]) {
+    assert.equal(new URL(authorize(uri)).searchParams.get("redirect_uri"), uri);
+  }
+  for (const uri of [
+    "myapp:/%2fpath",
+    "myapp://host:abc/cb",
+    "myapp://[foo]/cb",
+    "myapp://[fe80::1%25a%80b]/callback",
+  ]) {
+    assert.throws(() => authorize(uri), TypeError);
+  }
 });

@@ -1,10 +1,12 @@
 import { Buffer } from "node:buffer";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { APIError, CallbackError, ProtocolError } from "./errors.js";
 import {
   requireText,
   validText,
   validateBaseURL,
+  validateCodeChallenge,
+  validateCodeVerifier,
   validateRedirectURI,
 } from "./validation.js";
 
@@ -26,30 +28,57 @@ export interface Identity {
   readonly rawJSON: string;
 }
 
-export interface ClientOptions {
+interface CommonClientOptions {
   readonly baseURL: string;
   readonly appID: string;
-  readonly appSecret: string;
   readonly allowLoopbackHTTP?: boolean;
   readonly fetch?: typeof globalThis.fetch;
   /** Integer milliseconds from 1 through 2,147,483,647; defaults to 30,000. */
   readonly timeoutMs?: number;
 }
 
+export interface ClientOptions extends CommonClientOptions {
+  readonly appSecret: string;
+  readonly public?: false;
+}
+
+export interface PublicClientOptions extends CommonClientOptions {
+  readonly public: true;
+  readonly appSecret?: undefined;
+}
+
 export interface AuthorizationOptions {
   readonly provider: Provider;
   readonly redirectURI: string;
   readonly state: string;
+  readonly codeChallenge?: string;
+  readonly codeChallengeMethod?: "S256";
 }
 
-export interface RetrieveOptions {
+export interface RequestOptions {
   readonly signal?: AbortSignal;
+}
+
+export interface RetrieveOptions extends RequestOptions {
+  readonly codeVerifier?: string;
+}
+
+export interface NativeVerifyOptions {
+  readonly provider: "google" | "microsoft";
+  readonly idToken: string;
+  readonly nonce?: string;
+  readonly accessToken?: string;
 }
 
 export interface Client {
   authorizationURL(options: AuthorizationOptions): string;
   /** Sends one request. A lost response cannot be recovered by retrying. */
   retrieve(code: string, options?: RetrieveOptions): Promise<Identity>;
+  providers(redirectURI: string, options?: RequestOptions): Promise<Provider[]>;
+  verifyNative(
+    request: NativeVerifyOptions,
+    options?: RequestOptions,
+  ): Promise<Identity>;
 }
 
 const provider = (value: unknown): value is Provider =>
@@ -66,6 +95,14 @@ const nullableBoolean = (value: unknown): value is boolean | null =>
 
 export const generateState = (): string =>
   randomBytes(32).toString("base64url");
+
+export const generateCodeVerifier = (): string =>
+  randomBytes(32).toString("base64url");
+
+export const codeChallengeS256 = (verifier: string): string =>
+  createHash("sha256")
+    .update(validateCodeVerifier(verifier), "ascii")
+    .digest("base64url");
 
 /**
  * Validates decoded callback parameters. The product must atomically validate
@@ -103,7 +140,11 @@ export const parseCallback = (
   throw new CallbackError("invalid_callback");
 };
 
-const decodeResponse = async (response: Response): Promise<Identity> => {
+const responseJSON = async (
+  response: Response,
+  endpoint: string,
+  limit?: number,
+): Promise<{ parsed: unknown; rawJSON: string }> => {
   const status = response.status;
   const requestID = response.headers.get("X-Request-ID");
   const fail = (message: string): never => {
@@ -112,18 +153,42 @@ const decodeResponse = async (response: Response): Promise<Identity> => {
 
   // Read failures remain the original transport error; parse diagnostics must
   // never retain credentials, result codes, or identity JSON from the body.
-  const bytes = await response.arrayBuffer();
+  let bytes: ArrayBuffer | Uint8Array;
+  if (limit === undefined || response.body === null) {
+    bytes = await response.arrayBuffer();
+  } else {
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > limit) {
+          void reader.cancel().catch(() => {});
+          return fail(
+            `The ${endpoint} endpoint returned an oversized response.`,
+          );
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    bytes = Buffer.concat(chunks, size);
+  }
   if (
     response.redirected ||
     (status !== 200 && (status < 400 || status > 599))
   ) {
-    return fail("The result endpoint returned an unexpected HTTP status.");
+    return fail(`The ${endpoint} endpoint returned an unexpected HTTP status.`);
   }
   const contentType = response.headers.get("Content-Type");
   if (
     contentType?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json"
   ) {
-    return fail("The result endpoint did not return application/json.");
+    return fail(`The ${endpoint} endpoint did not return application/json.`);
   }
 
   let rawJSON: string;
@@ -134,7 +199,7 @@ const decodeResponse = async (response: Response): Promise<Identity> => {
     );
     parsed = JSON.parse(rawJSON);
   } catch {
-    return fail("The result endpoint returned invalid JSON.");
+    return fail(`The ${endpoint} endpoint returned invalid JSON.`);
   }
   if (status !== 200) {
     if (
@@ -147,7 +212,9 @@ const decodeResponse = async (response: Response): Promise<Identity> => {
       !parsed.error.message.isWellFormed() ||
       parsed.error.message.length === 0
     ) {
-      return fail("The result endpoint returned an invalid error response.");
+      return fail(
+        `The ${endpoint} endpoint returned an invalid error response.`,
+      );
     }
     throw new APIError(
       status,
@@ -156,6 +223,21 @@ const decodeResponse = async (response: Response): Promise<Identity> => {
       requestID,
     );
   }
+  return { parsed, rawJSON };
+};
+
+const decodeResponse = async (
+  response: Response,
+  endpoint: string,
+): Promise<Identity> => {
+  const { parsed, rawJSON } = await responseJSON(response, endpoint);
+  const fail = (message: string): never => {
+    throw new ProtocolError(
+      message,
+      response.status,
+      response.headers.get("X-Request-ID"),
+    );
+  };
   if (
     !object(parsed) ||
     !provider(parsed.provider) ||
@@ -168,7 +250,9 @@ const decodeResponse = async (response: Response): Promise<Identity> => {
     !nullableText(parsed.avatar_url) ||
     !object(parsed.origin)
   ) {
-    return fail("The result endpoint returned an invalid identity envelope.");
+    return fail(
+      `The ${endpoint} endpoint returned an invalid identity envelope.`,
+    );
   }
   return {
     provider: parsed.provider,
@@ -182,11 +266,22 @@ const decodeResponse = async (response: Response): Promise<Identity> => {
   };
 };
 
-export const createClient = (options: ClientOptions): Client => {
+export const createClient = (
+  options: ClientOptions | PublicClientOptions,
+): Client => {
   const appID = requireText(options.appID, 128, "appID");
   if (appID.includes(":"))
     throw new TypeError("appID must not contain a colon.");
-  const secret = requireText(options.appSecret, 512, "appSecret");
+  if (options.public !== undefined && typeof options.public !== "boolean") {
+    throw new TypeError("public must be a boolean.");
+  }
+  if (options.public === true && options.appSecret !== undefined) {
+    throw new TypeError("public clients cannot use appSecret.");
+  }
+  const secret =
+    options.public === true
+      ? undefined
+      : requireText(options.appSecret, 512, "appSecret");
   const allowLoopbackHTTP =
     options.allowLoopbackHTTP === undefined ? false : options.allowLoopbackHTTP;
   if (typeof allowLoopbackHTTP !== "boolean") {
@@ -208,43 +303,119 @@ export const createClient = (options: ClientOptions): Client => {
       "timeoutMs must be a positive integer up to 2147483647.",
     );
   }
-  const authorization = `Basic ${Buffer.from(`${appID}:${secret}`, "utf8").toString("base64")}`;
-  const resultURL = new URL("/auth/result", baseURL).href;
+  const authorization =
+    secret === undefined
+      ? undefined
+      : `Basic ${Buffer.from(`${appID}:${secret}`, "utf8").toString("base64")}`;
+  const post = (
+    path: string,
+    body: Record<string, string>,
+    signal?: AbortSignal,
+  ) => {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    return fetcher(new URL(path, baseURL).href, {
+      method: "POST",
+      headers: {
+        ...(authorization === undefined
+          ? {}
+          : { Authorization: authorization }),
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(
+        authorization === undefined ? { app_id: appID, ...body } : body,
+      ),
+      redirect: "manual",
+      signal:
+        signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
+    });
+  };
 
   return Object.freeze({
     authorizationURL: ({
       provider: name,
       redirectURI,
       state,
+      codeChallenge,
+      codeChallengeMethod,
     }: AuthorizationOptions) => {
       if (!provider(name)) throw new TypeError("provider is unsupported.");
-      requireText(redirectURI, 2048, "redirectURI");
       validateRedirectURI(redirectURI);
       requireText(state, 2048, "state");
+      if (codeChallenge !== undefined || codeChallengeMethod !== undefined) {
+        validateCodeChallenge(codeChallenge);
+        if (codeChallengeMethod !== "S256")
+          throw new TypeError("codeChallengeMethod must be S256.");
+      }
+      if (authorization === undefined && codeChallenge === undefined) {
+        throw new TypeError("public clients require a code challenge.");
+      }
       const url = new URL("/auth/authorize", baseURL);
       url.searchParams.set("app_id", appID);
       url.searchParams.set("provider", name);
       url.searchParams.set("redirect_uri", redirectURI);
       url.searchParams.set("state", state);
+      if (codeChallenge !== undefined) {
+        url.searchParams.set("code_challenge", codeChallenge);
+        url.searchParams.set("code_challenge_method", "S256");
+      }
       return url.href;
     },
-    retrieve: async (code: string, { signal }: RetrieveOptions = {}) => {
+    retrieve: async (
+      code: string,
+      { signal, codeVerifier }: RetrieveOptions = {},
+    ) => {
       requireText(code, 512, "code");
-      const timeout = AbortSignal.timeout(timeoutMs);
-      const requestSignal =
-        signal === undefined ? timeout : AbortSignal.any([signal, timeout]);
-      const response = await fetcher(resultURL, {
-        method: "POST",
-        headers: {
-          Authorization: authorization,
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({ code }),
-        redirect: "manual",
-        signal: requestSignal,
-      });
-      return decodeResponse(response);
+      if (codeVerifier !== undefined || authorization === undefined)
+        validateCodeVerifier(codeVerifier);
+      const body = {
+        code,
+        ...(codeVerifier === undefined ? {} : { code_verifier: codeVerifier }),
+      };
+      return decodeResponse(await post("/auth/result", body, signal), "result");
+    },
+    providers: async (redirectURI: string, { signal }: RequestOptions = {}) => {
+      validateRedirectURI(redirectURI);
+      const response = await post(
+        "/auth/providers",
+        { redirect_uri: redirectURI },
+        signal,
+      );
+      const { parsed } = await responseJSON(response, "providers", 16 * 1024);
+      if (
+        !object(parsed) ||
+        !Array.isArray(parsed.providers) ||
+        !parsed.providers.every(provider) ||
+        new Set(parsed.providers).size !== parsed.providers.length
+      ) {
+        throw new ProtocolError(
+          "The providers endpoint returned an invalid provider list.",
+          response.status,
+          response.headers.get("X-Request-ID"),
+        );
+      }
+      return parsed.providers as Provider[];
+    },
+    verifyNative: async (
+      { provider: name, idToken, nonce, accessToken }: NativeVerifyOptions,
+      { signal }: RequestOptions = {},
+    ) => {
+      if (name !== "google" && name !== "microsoft")
+        throw new TypeError("provider is unsupported for native verification.");
+      requireText(idToken, 8192, "idToken");
+      if (nonce !== undefined) requireText(nonce, 512, "nonce");
+      if (accessToken !== undefined) {
+        requireText(accessToken, 4096, "accessToken");
+        if (name === "google")
+          throw new TypeError("accessToken is unsupported for Google.");
+      }
+      const body = {
+        provider: name,
+        id_token: idToken,
+        ...(nonce === undefined ? {} : { nonce }),
+        ...(accessToken === undefined ? {} : { access_token: accessToken }),
+      };
+      return decodeResponse(await post("/auth/native", body, signal), "native");
     },
   });
 };

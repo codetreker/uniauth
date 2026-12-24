@@ -29,6 +29,10 @@ const profileJSON = `{"id":9007199254740993,"unknown":{"nested":[null,false,{"te
 
 const productRedirect = "http://product.example/callback?existing=preserved"
 
+const customRedirect = "com.example.app:/oauth2redirect?existing=preserved"
+
+const loopbackRedirect = "http://127.0.0.1/callback?existing=preserved"
+
 type controlledProvider struct {
 	mu       sync.Mutex
 	requests map[string]providers.AuthorizationRequest
@@ -44,7 +48,10 @@ func (p *controlledProvider) AuthorizationURL(request providers.AuthorizationReq
 }
 
 func (p *controlledProvider) VerifyNative(ctx context.Context, request providers.NativeVerifyRequest) (providers.Identity, error) {
-	if request.IDToken != "native-token" || request.Nonce != "native-nonce" {
+	if err := ctx.Err(); err != nil {
+		return providers.Identity{}, err
+	}
+	if request.IDToken != "native-token" || request.Nonce != "native-nonce" || request.AccessToken != "" {
 		return providers.Identity{}, providers.ErrInvalidToken
 	}
 	return integrationIdentity(), nil
@@ -121,7 +128,7 @@ func newGatewayWithProvider(t *testing.T, provider providers.Provider) *gateway 
 	g := &gateway{store: store, ownerID: owner.ID}
 	g.clock.Store(time.Now().UnixNano())
 	for i, destination := range []*apps.CreatedApp{&g.app, &g.other} {
-		*destination, err = store.Create(t.Context(), owner.ID, apps.CreateAppInput{AppInput: apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret}, Name: fmt.Sprintf("Product %d", i), Enabled: true, RedirectURIs: []string{productRedirect}, Providers: []string{provider.Name()}}, InitialSecret: &apps.SecretInput{Name: "SDK fixture"}})
+		*destination, err = store.Create(t.Context(), owner.ID, apps.CreateAppInput{AppInput: apps.AppInput{AuthMethods: []string{apps.AuthMethodSecret, apps.AuthMethodPKCE, apps.AuthMethodPublicNative}, Name: fmt.Sprintf("Product %d", i), Enabled: true, RedirectURIs: []string{productRedirect, customRedirect, loopbackRedirect}, Providers: []string{provider.Name()}}, InitialSecret: &apps.SecretInput{Name: "SDK fixture"}})
 		if err != nil {
 			t.Fatal(err)
 		}
