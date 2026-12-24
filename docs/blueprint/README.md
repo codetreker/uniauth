@@ -8,7 +8,7 @@
 
 UniAuth authenticates external accounts through personal and global-public-cloud
 work or school Microsoft accounts, Google, and GitHub and hands complete identity
-information to product backends.
+information to products.
 It owns upstream authentication, App registration, credentials, and short-lived
 flow state. External products own users, linking, permissions, and sessions.
 The gateway stores no external product users or central SSO session.
@@ -37,28 +37,29 @@ from live upstream verification.
 | R5 | Retain complete identity results only in process memory for five minutes from creation. |
 | R6 | Atomically consume an owning App's authenticated result once. |
 | R7 | Leave external product users, linking, authorization, and login sessions to each product. |
-| R8 | Return a callback code, then let the product backend retrieve identity JSON. |
+| R8 | Return a callback code, then let the product retrieve identity JSON using an enabled App authentication method. |
 | R9 | Provide Go and JavaScript product-backend SDKs for the existing protocol while retaining complete raw identity data and product-owned state/session persistence. |
 | R10 | Authenticate the public Console only through configured OAuth providers, as a protected UniAuth App. |
 | R11 | Persist provider-ID platform accounts and permit authenticated explicit identity linking without email-based account merging. |
 | R12 | Enforce owner-only access to Apps and Secrets, including for administrators. |
 | R13 | Claim initial administrator authority once through a configured verified email; allow only minimal user summaries and App counts to that administrator. |
 | R14 | Reset all existing Apps and Secrets through migration 3, then persist the final platform schema without legacy ownership rules. |
-| R15 | Let confidential product backends discover current App-allowed, service-configured providers for an exact registered callback without creating login state. |
+| R15 | Let eligible products discover current App-allowed, service-configured providers for a matching callback without creating login state. |
 | R16 | Authenticate fully verified Microsoft identities when optional Graph profile or photo enrichment is unavailable, retaining accepted sources and nullable attributes. |
+| R17 | Support public browser clients using S256 PKCE and native callbacks while retaining authenticated confidential handover. |
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    Browser[Browser] --> Product[Product backend]
+    Browser[Browser] --> Product[Product client]
     Product -->|App, provider, callback, product state| Gateway[Go gateway]
     Gateway --> Microsoft[Microsoft personal and organizational accounts]
     Gateway --> Google[Google]
     Gateway --> GitHub[GitHub]
     Gateway -->|Identity, five-minute expiry| Cache[Process memory]
     Gateway -->|Browser callback code and state| Product
-    Product -->|App credentials and code| Gateway
+    Product -->|App credentials or PKCE verifier and code| Gateway
     Cache -->|Atomic claim and deletion| Gateway
     Gateway -->|Complete identity JSON| Product
     Console[Public Console] -->|Protected App login and in-process retrieval| Gateway
@@ -94,12 +95,22 @@ App ownership, serialization, expiry, and single consumption.
 
 ## Application registry and Console
 
-Each App has a generated ID, name, enabled state, exact callback URLs, and allowed
-providers. Callbacks accept absolute HTTP or HTTPS URLs with a host, no user
-information or fragment, and no reserved `code`, `state`, or `error` query
-parameters. Matching preserves the registered string exactly. Separate environments
-use separate registrations. Apps are confidential backend integrations; their
-Secrets remain server-side. Random 256-bit Secrets are shown only when issued.
+Each App has a generated ID, name, enabled state, callback URLs, allowed
+providers, and authentication methods. `secret` enables confidential browser
+handover; `pkce` enables public browser handover. The stored `public_native`
+method is reserved for native provider token verification, which is not yet
+exposed by the service. Existing Apps and omitted API fields default to
+`secret`; the protected Console App always uses it. The Console UI does not
+expose authentication methods and its settings replacement resets them to
+`secret`.
+
+Callbacks accept HTTP, HTTPS, and permitted custom schemes without user
+information, fragments, opaque URIs, or reserved `code`, `state`, or `error`
+query parameters. They match exactly except for dynamic ports on HTTP loopback
+registrations without a port; the same host, path, and query remain required.
+The [API reference](../reference/api.md#applications-and-secrets) defines the
+syntax and matching details. Separate environments use separate registrations.
+App Secrets remain server-side. Random 256-bit Secrets are shown only when issued.
 SQLite retains SHA-256 verification digests,
 compared in constant time, with names, descriptions, and creation and revocation
 metadata. Every credential has an operator-supplied name; an optional description
@@ -118,9 +129,9 @@ credential and displays the replacement once. The
 owns this lifecycle and its response-loss cost.
 
 App creation may include initial Secret metadata to issue its first credential
-atomically, or omit it to register an App without credentials. An App without a
-Secret cannot authenticate provider discovery or result retrieval until its
-owner issues one.
+atomically, or omit it to register an App without credentials. An App with
+`pkce` can use public provider discovery and challenge-bound result retrieval
+without a Secret.
 Configuration replacement edits only the App. Later Secret creation and metadata
 updates have separate JSON requests. Names contain 1–128 valid UTF-8 bytes with
 no surrounding whitespace, CR, or LF. Descriptions contain up to 4096 valid UTF-8 bytes, preserving
@@ -253,36 +264,37 @@ excluded from production assets.
 
 ## App-aware provider discovery
 
-A product backend calls `POST /auth/providers` with HTTP Basic App ID/Secret
-credentials and JSON containing its exact registered `redirect_uri`. The service
-reads the current enabled App and live credential records, validates the callback,
-and returns the intersection of the App allowlist and configured provider
-registry in `microsoft`, `google`, `github` order. An empty intersection returns
-an empty array; an invalid App, credential, callback, unavailable service, or
-configuration read returns an explicit error.
+A product calls `POST /auth/providers` with a matching `redirect_uri` and
+either HTTP Basic App ID/Secret credentials for an App with `secret`, or an
+App ID without credentials for an App with `pkce`. The service reads the current
+enabled App and returns the intersection of its allowlist and the configured
+provider registry in `microsoft`, `google`, `github` order. An empty intersection
+returns an empty array; an invalid App, authentication method, credential,
+callback, unavailable service, or configuration read returns an explicit error.
 
-The App-specific answer prevents a product from displaying global Console
-provider flags that ignore its allowlist and callback registration, or maintaining
-a second provider configuration that can drift. It uses the same confidential
-credentials as result retrieval and requires no additional storage or deployment
-configuration. Requests and responses are bounded to 16 KiB, callbacks to 2048
-UTF-8 bytes, and request cancellation bounds configuration lookup.
+This App-specific answer avoids provider configuration that can drift. Requests
+and responses are bounded to 16 KiB, callbacks to 2048 UTF-8 bytes, and request
+cancellation bounds configuration lookup.
 
 Discovery creates no transaction, identity result, cookie, or session, and does
 not contact an upstream provider to test credentials or health. Its answer is a
 configuration snapshot. Authorization rechecks current App, provider, and callback
 eligibility when the product sends the browser to UniAuth. The
 [provider discovery decision](../../.agents/notes/implemented/feature/2026-10-22-app-provider-discovery.md)
-owns the alternatives and operational costs; the [API reference](../reference/api.md)
+owns the alternatives and operational costs; the
+[public browser handover decision](../../.agents/notes/implemented/architecture/2026-12-24-public-browser-handover.md)
+owns public clients and native callbacks. The [API reference](../reference/api.md)
 owns exact requests, limits, and errors.
 
 ## Authentication and identity handover
 
 1. The product binds a random `state` to the initiating browser's pending login
-   and redirects to UniAuth with App ID, provider, registered callback, and state.
-2. UniAuth validates the enabled App, provider eligibility, and exact callback.
-   A ten-minute transient transaction stores separate provider state, PKCE,
-   OIDC nonce, browser binding, product state, and approved callback.
+   and redirects to UniAuth with App ID, provider, matching callback, and state.
+   A public client supplies an S256 challenge.
+2. UniAuth validates the enabled App, browser authentication method, provider,
+   and callback. A ten-minute transaction stores separate provider state and
+   upstream PKCE, OIDC nonce, browser binding, product state, approved callback,
+   and any product challenge.
 3. The provider callback must match state, provider, and its unique flow cookie.
    Claiming consumes that transaction atomically. Provider exchange and source
    collection have bounded request-context deadlines; Microsoft optional
@@ -293,18 +305,19 @@ owns exact requests, limits, and errors.
    service checks caller cancellation and App eligibility after upstream work
    and serializes the full result before publishing a code.
 5. The App-bound result receives a random code and a deadline exactly five minutes
-   after creation. UniAuth redirects to the registered product callback with
-   `code` and the original product `state`.
-6. The product validates and consumes its pending state before its backend posts
-   the code to `/auth/result`, using HTTP Basic App ID/Secret authentication.
-7. UniAuth authenticates the currently enabled App, checks result ownership and
-   deadline, deletes a valid result atomically, and writes the identity response.
+   after creation. UniAuth redirects to the actual approved callback, preserving
+   a dynamic port, with `code` and the original product `state`.
+6. The product validates and consumes its pending state before posting the code
+   to `/auth/result` with either HTTP Basic or its App ID and PKCE verifier.
+7. UniAuth checks the currently enabled App and method, result ownership,
+   deadline, and any challenge, then atomically deletes a valid result and
+   writes the identity response. An incorrect verifier does not consume it.
 8. The product applies its own user, linking, authorization, and session policy.
 
 Distinct flow cookies permit multiple login tabs without overwriting transaction
 bindings. The gateway public origin requires HTTPS except for explicitly enabled
-loopback HTTP. Product callbacks independently accept HTTP or HTTPS. Callback
-parameters contain no identity payload or credentials.
+loopback HTTP. Product callbacks independently accept HTTP, HTTPS, and permitted
+custom schemes. Callback parameters contain no identity payload or credentials.
 Responses are not cacheable. The [API reference](../reference/api.md) defines
 exact request limits, callback errors, and HTTP statuses.
 
@@ -462,7 +475,8 @@ and deletion occur together. The completed payload is immutable and serialized
 before caching, so serialization failure cannot consume a published result.
 
 - Exactly one concurrent valid retrieval succeeds.
-- Invalid credentials and other-App probes leave the rightful live result intact.
+- Invalid credentials, other-App probes, and incorrect PKCE verifiers leave the
+  rightful live result intact.
 - A deadline is enforced on every claim; expiry begins at the deadline, independently
   of periodic cleanup.
 - Count and accounted-byte limits explicitly reject new work. Active callbacks

@@ -579,7 +579,7 @@ func TestInvalidRequestsLeaveStateIntact(t *testing.T) {
 	}
 	assertCode(t, f.call("GET", "/auth/callback/microsoft?state="+flow.state+"&code=code", nil, []*http.Cookie{flow.cookie}, nil), 410, "transaction_unavailable")
 	code := f.complete(flow)
-	assertCode(t, f.retrieve(code, nil), 401, "invalid_app")
+	assertCode(t, f.retrieve(code, nil), 400, "invalid_request")
 	for _, body := range []string{"", "null", `{}`, `{"code":"` + code + `"} {}`, `{"code":"` + strings.Repeat("x", 3000) + `"}`} {
 		assertCode(t, f.call("POST", "/auth/result", strings.NewReader(body), nil, &f.app), 400, "invalid_request")
 	}

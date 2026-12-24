@@ -94,15 +94,19 @@ preserves the qualified identifier values and complete obtained source data;
 this note continues to own gateway responsibilities and handover semantics.
 
 The callback carries a random result code and the product's original state.
-The product validates that state, then its backend authenticates using App ID
-and Secret to retrieve identity JSON. The complete payload is serialized before
-insertion into memory, bound to the App, and expires five minutes after creation.
+The product validates that state, then retrieves identity JSON using App ID and
+Secret or a PKCE verifier. The [public browser handover decision](2026-12-24-public-browser-handover.md)
+partially supersedes the original confidential-only retrieval policy. The complete
+payload is serialized before insertion into memory, bound to the App, and expires
+five minutes after creation.
 Ownership and expiry checks and deletion occur atomically; one claim succeeds.
 Authentication failures and wrong-App claims do not consume another App's result.
 
 The [App provider discovery decision](../feature/2026-10-22-app-provider-discovery.md)
-adds a credential-authenticated configuration lookup for an exact callback. It
-creates no login or result state and does not change identity handover ownership.
+originally added a credential-authenticated configuration lookup for an exact
+callback. Public discovery and dynamic loopback matching are now governed by the
+public browser handover decision. Discovery creates no login or result state and
+does not change identity handover ownership.
 
 Product-facing Go and JavaScript SDKs expose that same HTTP handover without
 adding state, users, sessions, or administrator authority. Their callback parser
