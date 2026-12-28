@@ -23,10 +23,15 @@ import (
 type nativeProvider struct {
 	*testProvider
 	verify func(context.Context, providers.NativeVerifyRequest) (providers.Identity, error)
+	native providers.NativeClientConfig
 }
 
 func (p *nativeProvider) VerifyNative(ctx context.Context, req providers.NativeVerifyRequest) (providers.Identity, error) {
 	return p.verify(ctx, req)
+}
+
+func (p *nativeProvider) NativeConfig() providers.NativeClientConfig {
+	return p.native
 }
 
 func nativeRequest(body string, credential *apps.CreatedApp) *http.Request {

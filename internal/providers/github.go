@@ -26,6 +26,9 @@ func newGitHub(config Config, endpoint oauth2.Endpoint, profileURL, emailsURL st
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
+	if config.IOSClientID != "" || config.NativeClientID != "" {
+		return nil, errors.New("native client IDs are unsupported for GitHub")
+	}
 	return &GitHub{
 		oauth: oauth2.Config{ClientID: config.ClientID, ClientSecret: config.ClientSecret, RedirectURL: config.RedirectURL,
 			Endpoint: endpoint, Scopes: []string{"read:user", "user:email"}},

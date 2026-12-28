@@ -333,3 +333,70 @@ func TestPublicProvidersRequest(t *testing.T) {
 		t.Fatalf("public providers: %v %v", providers, err)
 	}
 }
+
+func TestDiscoverNativeConfiguration(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"providers":["microsoft","google","github"],"native":{"microsoft":{"client_id":"msft-client"},"google":{"web_client_id":"google-web","ios_client_id":"google-ios"},"future":{"client_id":"ignored"}}}`))
+	}))
+	defer server.Close()
+	got, err := clientFor(t, server.URL, nil).Discover(context.Background(), "https://product.example/callback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &uniauth.Discovery{
+		Providers: []uniauth.Provider{uniauth.Microsoft, uniauth.Google, uniauth.GitHub},
+		Native: uniauth.NativeProviders{
+			Microsoft: &uniauth.MicrosoftNativeConfig{ClientID: "msft-client"},
+			Google:    &uniauth.GoogleNativeConfig{WebClientID: "google-web", IOSClientID: "google-ios"},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Discover = %#v, want %#v", got, want)
+	}
+
+	if _, err := clientFor(t, server.URL, nil).Discover(context.Background(), ""); err == nil {
+		t.Fatal("confidential Discover accepted empty redirect URI")
+	}
+
+	publicClient, err := uniauth.New(uniauth.Config{BaseURL: "https://auth.example", AppID: "public-app", Public: true, HTTPClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body) != 1 || body["app_id"] != "public-app" {
+			t.Errorf("native-only public discover request: %#v %v", body, err)
+		}
+		return response(200, "application/json", `{"providers":["google"],"native":{"google":{"web_client_id":"google-web"}}}`), nil
+	})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err = publicClient.Discover(context.Background(), "")
+	if err != nil || !reflect.DeepEqual(got, &uniauth.Discovery{
+		Providers: []uniauth.Provider{uniauth.Google},
+		Native:    uniauth.NativeProviders{Google: &uniauth.GoogleNativeConfig{WebClientID: "google-web"}},
+	}) {
+		t.Fatalf("public native-only Discover = %#v %v", got, err)
+	}
+
+	for _, tc := range []struct{ name, body string }{
+		{"missing-native", `{"providers":[]}`},
+		{"null-native", `{"providers":[],"native":null}`},
+		{"array-native", `{"providers":[],"native":[]}`},
+		{"null-microsoft", `{"providers":["microsoft"],"native":{"microsoft":null}}`},
+		{"missing-microsoft-client-id", `{"providers":["microsoft"],"native":{"microsoft":{}}}`},
+		{"empty-microsoft-client-id", `{"providers":["microsoft"],"native":{"microsoft":{"client_id":""}}}`},
+		{"null-google", `{"providers":["google"],"native":{"google":null}}`},
+		{"missing-google-web", `{"providers":["google"],"native":{"google":{}}}`},
+		{"empty-google-ios", `{"providers":["google"],"native":{"google":{"web_client_id":"w","ios_client_id":""}}}`},
+		{"null-google-ios", `{"providers":["google"],"native":{"google":{"web_client_id":"w","ios_client_id":null}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := clientFor(t, "https://auth.example", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				return response(200, "application/json", tc.body), nil
+			})})
+			var protocolErr *uniauth.ProtocolError
+			if _, err := c.Discover(context.Background(), "https://product.example/callback"); !errors.As(err, &protocolErr) || protocolErr.Reason != "providers_schema" {
+				t.Fatalf("invalid native schema accepted: %v", err)
+			}
+		})
+	}
+}

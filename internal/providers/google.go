@@ -12,6 +12,7 @@ import (
 type Google struct {
 	oidcProvider
 	userinfoURL string
+	iosClientID string
 	native      *nativeTokenVerifier
 }
 
@@ -22,6 +23,9 @@ func NewGoogle(ctx context.Context, config Config) (*Google, error) {
 func newGoogle(ctx context.Context, config Config, issuer string) (*Google, error) {
 	if err := validateConfig(config); err != nil {
 		return nil, err
+	}
+	if config.NativeClientID != "" {
+		return nil, errors.New("native client ID override is unsupported for Google")
 	}
 	client := boundedClient(config.HTTPClient)
 	provider, err := oidc.NewProvider(oidc.ClientContext(ctx, client), issuer)
@@ -44,12 +48,16 @@ func newGoogle(ctx context.Context, config Config, issuer string) (*Google, erro
 		oauth: oauth2.Config{ClientID: config.ClientID, ClientSecret: config.ClientSecret, RedirectURL: config.RedirectURL,
 			Endpoint: endpoint, Scopes: []string{"openid", "profile", "email"}},
 		client: client, verifier: provider.Verifier(&oidc.Config{ClientID: config.ClientID, SupportedSigningAlgs: []string{oidc.RS256}}),
-	}, userinfoURL: metadata.UserinfoURL, native: &nativeTokenVerifier{
+	}, userinfoURL: metadata.UserinfoURL, iosClientID: config.IOSClientID, native: &nativeTokenVerifier{
 		issuer: issuer, keys: &googleKeySet{client: client, url: metadata.JWKSURL}, clients: nativeClients(config),
 	}}, nil
 }
 
 func (*Google) Name() string { return "google" }
+func (p *Google) NativeConfig() NativeClientConfig {
+	return NativeClientConfig{WebClientID: p.oauth.ClientID, IOSClientID: p.iosClientID}
+}
+
 func (p *Google) AuthorizationURL(request AuthorizationRequest) (string, error) {
 	return p.authorization(request)
 }

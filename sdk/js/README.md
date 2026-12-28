@@ -124,11 +124,17 @@ idempotency header is added, and requests are never retried automatically.
 
 `client.providers(redirectURI, { signal? })` discovers providers available for a
 registered callback. It accepts a unique list of known providers in responses of
-at most 16 KiB. `client.verifyNative({ provider, idToken, nonce?, accessToken? },
-{ signal? })` verifies a Google or Microsoft native ID token; `accessToken` is
-accepted only for Microsoft. Both methods authenticate with HTTP Basic for
-confidential clients or `app_id` for public clients. The App must enable `pkce`
-for public discovery and `public_native` for public native verification.
+at most 16 KiB. `client.discover(redirectURI?, { signal? })` calls the same
+endpoint and returns `{ providers, native }` with typed public native Client IDs
+(`native.google?.webClientID`, `native.google?.iosClientID`, and
+`native.microsoft?.clientID`); confidential clients require `redirectURI`, while
+public clients with `public_native` may omit it.
+`client.verifyNative({ provider, idToken, nonce?, accessToken? }, { signal? })`
+verifies a Google or Microsoft native ID token; `accessToken` is accepted only
+for Microsoft. All three methods authenticate with HTTP Basic for confidential
+clients or `app_id` for public clients. Public discovery accepts `pkce` or
+`public_native`, returning `native` entries only when `public_native` is enabled
+(confidential callers always receive allowed native entries).
 
 `fetch` selects a caller-supplied transport; otherwise the client uses Node's
 native fetch. The client retains that transport for its lifetime. Network errors,

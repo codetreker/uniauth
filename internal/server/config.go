@@ -13,6 +13,8 @@ import (
 type Credentials struct {
 	ClientID        string
 	ClientSecret    string
+	IOSClientID     string
+	NativeClientID  string
 	NativeClientIDs []string
 }
 
@@ -52,9 +54,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	cfg.Microsoft = credentialPair(getenv, "MICROSOFT")
 	cfg.Google = credentialPair(getenv, "GOOGLE")
 	cfg.GitHub = credentialPair(getenv, "GITHUB")
+	cfg.Microsoft.NativeClientID = getenv("UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID")
 	if value := getenv("UNIAUTH_MICROSOFT_NATIVE_CLIENT_IDS"); value != "" {
 		cfg.Microsoft.NativeClientIDs = strings.Split(value, ",")
 	}
+	cfg.Google.IOSClientID = getenv("UNIAUTH_GOOGLE_IOS_CLIENT_ID")
 	if value := getenv("UNIAUTH_GOOGLE_NATIVE_CLIENT_IDS"); value != "" {
 		cfg.Google.NativeClientIDs = strings.Split(value, ",")
 	}
@@ -101,6 +105,28 @@ func (cfg Config) validate() error {
 		}
 		if c.ClientID != strings.TrimSpace(c.ClientID) || c.ClientSecret != strings.TrimSpace(c.ClientSecret) {
 			return fmt.Errorf("UNIAUTH_%s credentials must not contain surrounding whitespace", entry.name)
+		}
+		if c.IOSClientID != "" {
+			if entry.name != "GOOGLE" {
+				return fmt.Errorf("UNIAUTH_%s_IOS_CLIENT_ID is unsupported", entry.name)
+			}
+			if c.ClientID == "" {
+				return errors.New("UNIAUTH_GOOGLE_IOS_CLIENT_ID requires configured provider credentials")
+			}
+			if c.IOSClientID != strings.TrimSpace(c.IOSClientID) {
+				return errors.New("UNIAUTH_GOOGLE_IOS_CLIENT_ID must not contain surrounding whitespace")
+			}
+		}
+		if c.NativeClientID != "" {
+			if entry.name != "MICROSOFT" {
+				return fmt.Errorf("UNIAUTH_%s_NATIVE_CLIENT_ID is unsupported", entry.name)
+			}
+			if c.ClientID == "" {
+				return errors.New("UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID requires configured provider credentials")
+			}
+			if c.NativeClientID != strings.TrimSpace(c.NativeClientID) {
+				return errors.New("UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID must not contain surrounding whitespace")
+			}
 		}
 		if len(c.NativeClientIDs) > 0 && c.ClientID == "" {
 			return fmt.Errorf("UNIAUTH_%s_NATIVE_CLIENT_IDS requires configured provider credentials", entry.name)

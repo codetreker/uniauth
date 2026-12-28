@@ -113,9 +113,12 @@ UTF-8 bytes, an optional nonce of up to 512 bytes, and an optional Microsoft
 access token of up to 4096 bytes. Google does not accept an access token. Go
 omits empty optional values; JavaScript requires a nonempty value when an optional
 field is present. The gateway verifies the token and configured provider and
-returns the same identity and error types as retrieval. Public discovery requires
-App method `pkce`; public native verification requires `public_native`. See the
-[API reference](api.md) for provider verification and authorization rules.
+returns the same identity and error types as retrieval. Public discovery accepts
+App method `pkce` or `public_native`, returning public native Client IDs only
+when the caller is authorized for native verification (confidential `secret` or
+public `public_native`). Public native verification requires `public_native`. See
+the [API reference](api.md) for provider discovery, verification, and
+authorization rules.
 
 ## Go
 
@@ -151,6 +154,25 @@ unique known provider strings. An empty array is valid. Unknown response fields
 are tolerated, but duplicate JSON keys, malformed or missing arrays, duplicates,
 and unknown providers cause `ProtocolError`. The result reflects the App
 allowlist and service registry, not upstream health.
+
+Use `Discover(ctx, redirectURI)` to retrieve both the provider list and public
+native Client IDs as `(*uniauth.Discovery, error)`:
+
+```go
+discovery, err := client.Discover(ctx, redirectURI)
+if err != nil {
+    return err
+}
+// discovery.Providers lists available providers.
+// discovery.Native.Google exposes WebClientID and optional IOSClientID.
+// discovery.Native.Microsoft exposes ClientID.
+```
+
+Confidential clients must supply a registered `redirectURI`. A public client
+with `public_native` may pass an empty `redirectURI` when the App has no browser
+callbacks. `Discover` validates that `native` is a non-null JSON object and that
+any present `microsoft` or `google` entries carry nonempty string Client IDs,
+ignoring unknown provider keys.
 
 Generate a verifier for each public browser login, bind it to pending state, and
 open the authorization URL:
@@ -256,6 +278,20 @@ containing a non-null array of unique known providers; an empty array is valid.
 Invalid responses throw `ProtocolError`. Discovery reflects current App and
 service configuration, not upstream health; authorization checks eligibility
 again.
+
+Use `discover(redirectURI?, { signal? })` to retrieve both `providers` and typed
+public `native` Client IDs (`Discovery`):
+
+```ts
+const discovery = await client.discover(redirectURI);
+// discovery.providers: Provider[]
+// discovery.native.google?: { webClientID: string; iosClientID?: string }
+// discovery.native.microsoft?: { clientID: string }
+```
+
+Confidential clients must pass `redirectURI`; public clients with
+`public_native` may omit `redirectURI`. Invalid `native` objects or empty
+Client IDs throw `ProtocolError`.
 
 `parseCallback(callbackURL.searchParams, expectedState)` accepts
 `URLSearchParams` and returns a code or throws `CallbackError`. Validate and

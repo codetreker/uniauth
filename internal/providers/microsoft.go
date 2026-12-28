@@ -19,6 +19,7 @@ type Microsoft struct {
 	profileURL        string
 	photoURL          string
 	enrichmentTimeout time.Duration
+	nativeClientID    string
 	native            *nativeTokenVerifier
 }
 
@@ -38,6 +39,9 @@ func newMicrosoftWithNativeKeys(_ context.Context, config Config, jwksURL, nativ
 	if err := validateConfig(config); err != nil {
 		return nil, err
 	}
+	if config.IOSClientID != "" {
+		return nil, errors.New("iOS client ID is unsupported for Microsoft")
+	}
 	client := boundedClient(config.HTTPClient)
 	keySet := &microsoftKeySet{client: client, url: jwksURL}
 	return &Microsoft{
@@ -48,11 +52,20 @@ func newMicrosoftWithNativeKeys(_ context.Context, config Config, jwksURL, nativ
 			verifier: &microsoftVerifier{keys: keySet, clientID: config.ClientID},
 		},
 		profileURL: profileURL, photoURL: photoURL, enrichmentTimeout: microsoftEnrichmentTimeout,
-		native: &nativeTokenVerifier{issuer: microsoftNativeIssuer, keys: &microsoftKeySet{client: client, url: nativeJWKSURL}, clients: nativeClients(config)},
+		nativeClientID: config.NativeClientID,
+		native:         &nativeTokenVerifier{issuer: microsoftNativeIssuer, keys: &microsoftKeySet{client: client, url: nativeJWKSURL}, clients: nativeClients(config)},
 	}, nil
 }
 
 func (*Microsoft) Name() string { return "microsoft" }
+func (p *Microsoft) NativeConfig() NativeClientConfig {
+	clientID := p.nativeClientID
+	if clientID == "" {
+		clientID = p.oauth.ClientID
+	}
+	return NativeClientConfig{ClientID: clientID}
+}
+
 func (p *Microsoft) AuthorizationURL(request AuthorizationRequest) (string, error) {
 	return p.authorization(request, oauth2.SetAuthURLParam("prompt", "select_account"))
 }

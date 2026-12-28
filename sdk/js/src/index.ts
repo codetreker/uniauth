@@ -70,11 +70,31 @@ export interface NativeVerifyOptions {
   readonly accessToken?: string;
 }
 
+export interface MicrosoftNativeConfig {
+  readonly clientID: string;
+}
+
+export interface GoogleNativeConfig {
+  readonly webClientID: string;
+  readonly iosClientID?: string;
+}
+
+export interface NativeProviders {
+  readonly microsoft?: MicrosoftNativeConfig;
+  readonly google?: GoogleNativeConfig;
+}
+
+export interface Discovery {
+  readonly providers: Provider[];
+  readonly native: NativeProviders;
+}
+
 export interface Client {
   authorizationURL(options: AuthorizationOptions): string;
   /** Sends one request. A lost response cannot be recovered by retrying. */
   retrieve(code: string, options?: RetrieveOptions): Promise<Identity>;
   providers(redirectURI: string, options?: RequestOptions): Promise<Provider[]>;
+  discover(redirectURI?: string, options?: RequestOptions): Promise<Discovery>;
   verifyNative(
     request: NativeVerifyOptions,
     options?: RequestOptions,
@@ -92,6 +112,48 @@ const nullableText = (value: unknown): value is string | null =>
 
 const nullableBoolean = (value: unknown): value is boolean | null =>
   value === null || typeof value === "boolean";
+
+const nonemptyText = (value: unknown): value is string =>
+  typeof value === "string" && value.isWellFormed() && value.length > 0;
+
+const parseNativeProviders = (
+  value: unknown,
+  status: number,
+  requestID: string | null,
+): NativeProviders => {
+  const fail = (): never => {
+    throw new ProtocolError(
+      "The providers endpoint returned an invalid native configuration.",
+      status,
+      requestID,
+    );
+  };
+  if (!object(value)) return fail();
+  let microsoft: MicrosoftNativeConfig | undefined;
+  if (Object.hasOwn(value, "microsoft")) {
+    const entry = value.microsoft;
+    if (!object(entry) || !nonemptyText(entry.client_id)) return fail();
+    microsoft = { clientID: entry.client_id };
+  }
+  let google: GoogleNativeConfig | undefined;
+  if (Object.hasOwn(value, "google")) {
+    const entry = value.google;
+    if (!object(entry) || !nonemptyText(entry.web_client_id)) return fail();
+    if (Object.hasOwn(entry, "ios_client_id")) {
+      if (!nonemptyText(entry.ios_client_id)) return fail();
+      google = {
+        webClientID: entry.web_client_id,
+        iosClientID: entry.ios_client_id,
+      };
+    } else {
+      google = { webClientID: entry.web_client_id };
+    }
+  }
+  return {
+    ...(microsoft === undefined ? {} : { microsoft }),
+    ...(google === undefined ? {} : { google }),
+  };
+};
 
 export const generateState = (): string =>
   randomBytes(32).toString("base64url");
@@ -331,6 +393,50 @@ export const createClient = (
     });
   };
 
+  const fetchDiscovery = async (
+    redirectURI: string | undefined,
+    requireNative: boolean,
+    { signal }: RequestOptions = {},
+  ): Promise<Discovery> => {
+    if (redirectURI !== undefined) {
+      validateRedirectURI(redirectURI);
+    } else if (authorization !== undefined) {
+      throw new TypeError("redirectURI is required for confidential clients.");
+    }
+    const response = await post(
+      "/auth/providers",
+      redirectURI === undefined ? {} : { redirect_uri: redirectURI },
+      signal,
+    );
+    const { parsed } = await responseJSON(response, "providers", 16 * 1024);
+    const requestID = response.headers.get("X-Request-ID");
+    if (
+      !object(parsed) ||
+      !Array.isArray(parsed.providers) ||
+      !parsed.providers.every(provider) ||
+      new Set(parsed.providers).size !== parsed.providers.length
+    ) {
+      throw new ProtocolError(
+        "The providers endpoint returned an invalid provider list.",
+        response.status,
+        requestID,
+      );
+    }
+    const providers = parsed.providers as Provider[];
+    if (!requireNative) return { providers, native: {} };
+    if (!Object.hasOwn(parsed, "native")) {
+      throw new ProtocolError(
+        "The providers endpoint returned an invalid native configuration.",
+        response.status,
+        requestID,
+      );
+    }
+    return {
+      providers,
+      native: parseNativeProviders(parsed.native, response.status, requestID),
+    };
+  };
+
   return Object.freeze({
     authorizationURL: ({
       provider: name,
@@ -374,28 +480,12 @@ export const createClient = (
       };
       return decodeResponse(await post("/auth/result", body, signal), "result");
     },
-    providers: async (redirectURI: string, { signal }: RequestOptions = {}) => {
+    providers: async (redirectURI: string, options?: RequestOptions) => {
       validateRedirectURI(redirectURI);
-      const response = await post(
-        "/auth/providers",
-        { redirect_uri: redirectURI },
-        signal,
-      );
-      const { parsed } = await responseJSON(response, "providers", 16 * 1024);
-      if (
-        !object(parsed) ||
-        !Array.isArray(parsed.providers) ||
-        !parsed.providers.every(provider) ||
-        new Set(parsed.providers).size !== parsed.providers.length
-      ) {
-        throw new ProtocolError(
-          "The providers endpoint returned an invalid provider list.",
-          response.status,
-          response.headers.get("X-Request-ID"),
-        );
-      }
-      return parsed.providers as Provider[];
+      return (await fetchDiscovery(redirectURI, false, options)).providers;
     },
+    discover: (redirectURI?: string, options?: RequestOptions) =>
+      fetchDiscovery(redirectURI, true, options),
     verifyNative: async (
       { provider: name, idToken, nonce, accessToken }: NativeVerifyOptions,
       { signal }: RequestOptions = {},

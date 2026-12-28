@@ -87,7 +87,7 @@ try {
   await writeFile(
     join(consumer, "consumer.ts"),
     `import { APIError, CallbackError, ProtocolError, createClient, codeChallengeS256, generateCodeVerifier, generateState, parseCallback } from "@codetreker/uniauth";
-import type { Client, ClientOptions, Identity, Provider } from "@codetreker/uniauth";
+import type { Client, ClientOptions, Discovery, GoogleNativeConfig, Identity, MicrosoftNativeConfig, NativeProviders, Provider } from "@codetreker/uniauth";
 const provider: Provider = "github";
 const client: Client = createClient({ baseURL: "https://auth.example", appID: "product", appSecret: "secret" });
 const state: string = generateState();
@@ -100,6 +100,8 @@ const publicClient: Client = createClient({ baseURL: "https://auth.example", app
 const publicURL: string = publicClient.authorizationURL({ provider: "google", redirectURI: "com.example.app:/callback", state, codeChallenge: challenge, codeChallengeMethod: "S256" });
 const publicResult: Promise<Identity> = publicClient.retrieve("code", { codeVerifier: verifier, signal: new AbortController().signal });
 const providers: Promise<Provider[]> = publicClient.providers("com.example.app:/callback", { signal: new AbortController().signal });
+const discovery: Promise<Discovery> = publicClient.discover(undefined, { signal: new AbortController().signal });
+const nativeSample: NativeProviders = { microsoft: { clientID: "m" } satisfies MicrosoftNativeConfig, google: { webClientID: "w", iosClientID: "i" } satisfies GoogleNativeConfig };
 const nativeIdentity: Promise<Identity> = publicClient.verifyNative({ provider: "microsoft", idToken: "id", nonce: "nonce", accessToken: "access" });
 // @ts-expect-error Client modes cannot be combined.
 createClient({ baseURL: "https://auth.example", appID: "product", public: true, appSecret: "secret" });
@@ -113,7 +115,7 @@ const result: Promise<Identity> = client.retrieve(code, { signal: new AbortContr
 const identity: Identity = { provider, id: "github:1", email: null, email_verified: false, name: null, avatar_url: null, origin: { future: false }, rawJSON: "{}" };
 const fields: [string, string | null, boolean | null, string | null, string | null, Record<string, unknown>] = [identity.id, identity.email, identity.email_verified, identity.name, identity.avatar_url, identity.origin];
 const errors: readonly Error[] = [new APIError(410, "result_unavailable", "Unavailable.", null), new CallbackError("state_mismatch"), new ProtocolError("Invalid JSON.", 200, null)];
-void [url, result, fields, errors, publicURL, publicResult, providers, nativeIdentity];
+void [url, result, fields, errors, publicURL, publicResult, providers, discovery, nativeSample, nativeIdentity];
 `,
   );
   await writeFile(

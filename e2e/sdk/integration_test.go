@@ -57,6 +57,10 @@ func (p *controlledProvider) VerifyNative(ctx context.Context, request providers
 	return integrationIdentity(), nil
 }
 
+func (p *controlledProvider) NativeConfig() providers.NativeClientConfig {
+	return providers.NativeClientConfig{WebClientID: "google-web-client", IOSClientID: "google-ios-client"}
+}
+
 func (p *controlledProvider) Exchange(ctx context.Context, request providers.ExchangeRequest) (providers.Identity, error) {
 	if err := ctx.Err(); err != nil {
 		return providers.Identity{}, err

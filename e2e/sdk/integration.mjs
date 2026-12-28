@@ -155,6 +155,17 @@ const loopbackURI = "http://127.0.0.1:49123/callback?existing=preserved";
 for (const redirectURI of [fixture.redirectURI, customURI, loopbackURI]) {
   assert.deepEqual(await client.providers(redirectURI), ["google"]);
   assert.deepEqual(await publicClient.providers(redirectURI), ["google"]);
+  const expectedDiscovery = {
+    providers: ["google"],
+    native: {
+      google: {
+        webClientID: "google-web-client",
+        iosClientID: "google-ios-client",
+      },
+    },
+  };
+  assert.deepEqual(await client.discover(redirectURI), expectedDiscovery);
+  assert.deepEqual(await publicClient.discover(redirectURI), expectedDiscovery);
   const verifier = generateCodeVerifier();
   const incorrectVerifier = `${verifier[0] === "A" ? "B" : "A"}${verifier.slice(1)}`;
   code = await login(publicClient, redirectURI, verifier);
@@ -184,6 +195,15 @@ for (const activeClient of [client, publicClient]) {
     apiError(401, "invalid_token"),
   );
 }
+assert.deepEqual(await publicClient.discover(), {
+  providers: ["google"],
+  native: {
+    google: {
+      webClientID: "google-web-client",
+      iosClientID: "google-ios-client",
+    },
+  },
+});
 console.log(
   "JavaScript SDK: gateway handover, App isolation, concurrency, public PKCE, callback schemes, provider discovery, and native verification passed.",
 );

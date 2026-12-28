@@ -28,12 +28,14 @@ by the HTTP router itself:
 
 ### Discover configured providers
 
-`POST /auth/providers` returns the configured login choices for an App and
-callback. Require `Content-Type: application/json` and one JSON object with
-no duplicate or unknown fields. The body is limited to 16 KiB. An enabled App
-with `secret` may use HTTP Basic with its App ID and Secret and a body containing
-only `redirect_uri`. An enabled App with `pkce` may omit `Authorization` and
-send `app_id` and `redirect_uri`:
+`POST /auth/providers` returns the configured login choices and public native
+Client IDs for an App. Require `Content-Type: application/json` and one JSON
+object with no duplicate or unknown fields. The body is limited to 16 KiB. An
+enabled App with `secret` may use HTTP Basic with its App ID and Secret and a
+body containing only `redirect_uri`. An enabled App with `pkce` or
+`public_native` may omit `Authorization` and send `app_id`. Public Apps with
+`public_native` may omit `redirect_uri`; confidential Apps and `pkce`-only
+public Apps require `redirect_uri`:
 
 ```http
 POST /auth/providers HTTP/1.1
@@ -44,20 +46,44 @@ Content-Type: application/json
 ```
 
 A supplied Authorization header must be a single valid HTTP Basic credential.
-Callbacks contain 1–2048 valid UTF-8 bytes and follow the registration and
-matching rules below.
+When supplied, `redirect_uri` contains 1–2048 valid UTF-8 bytes and must match
+one of the App's registered callbacks under the rules below.
 
-A successful response is `200` with a non-null `providers` array:
+A successful response is `200` with a non-null `providers` array and a non-null
+`native` object:
 
 ```json
-{"providers":["microsoft","github"]}
+{
+  "providers": ["microsoft", "google", "github"],
+  "native": {
+    "microsoft": {
+      "client_id": "MICROSOFT_CLIENT_ID"
+    },
+    "google": {
+      "web_client_id": "GOOGLE_WEB_CLIENT_ID",
+      "ios_client_id": "GOOGLE_IOS_CLIENT_ID"
+    }
+  }
+}
 ```
 
 The array is the intersection of the current App's allowed providers and the
 service's configured provider registry, ordered `microsoft`, `google`, `github`.
-`{"providers":[]}` is a valid result when the intersection is empty. Discovery
-reads current App configuration. Disabled or removed Apps and, for Basic
-authentication, reset or revoked credentials stop working on subsequent requests.
+`{"providers":[],"native":{}}` is a valid result when the intersection is empty.
+
+`native` contains public OAuth Client IDs only and never includes any Secret.
+Entries are returned only for native-capable providers (`microsoft`, `google`)
+present in `providers` when native verification is authorized for the caller:
+HTTP Basic (`secret`) or a public App with `public_native`. A `pkce`-only public
+App receives `"native":{}`. `native.microsoft.client_id` uses
+`UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID` when configured, otherwise
+`UNIAUTH_MICROSOFT_CLIENT_ID`. `native.google.web_client_id` is
+`UNIAUTH_GOOGLE_CLIENT_ID`, and `native.google.ios_client_id` is present when
+`UNIAUTH_GOOGLE_IOS_CLIENT_ID` is configured.
+
+Discovery reads current App configuration. Disabled or removed Apps and, for
+Basic authentication, reset or revoked credentials stop working on subsequent
+requests.
 
 | HTTP status | Error code | Meaning |
 | --- | --- | --- |
@@ -220,7 +246,10 @@ Verification checks the signature, issuer, expiration, issued-at, subject,
 audience, authorized party, and nonce against the request. The token nonce must
 equal the supplied nonce; when omitted, the token nonce must be empty or absent.
 The allowed audiences comprise the provider's primary Client ID and configured
-additional native Client IDs. Multiple audiences require an authorized party;
+native Client IDs (`UNIAUTH_GOOGLE_IOS_CLIENT_ID`,
+`UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID`, and the `_NATIVE_CLIENT_IDS` lists),
+sharing the same configuration returned by `POST /auth/providers`. Multiple
+audiences require an authorized party;
 when present it must be an allowed Client ID. Microsoft native verification
 accepts personal accounts and checks the access-token hash when applicable.
 It attempts optional Graph enrichment only when `access_token` is supplied;

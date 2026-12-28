@@ -26,9 +26,11 @@ later initialization failure or permit separate instances to share one database.
 | `UNIAUTH_ALLOW_LOOPBACK_HTTP` | `false` | Set exactly `true` to allow HTTP for the loopback public origin. |
 | `UNIAUTH_MICROSOFT_CLIENT_ID` | Optional pair | Microsoft application Client ID for personal and organizational accounts. |
 | `UNIAUTH_MICROSOFT_CLIENT_SECRET` | Optional pair | Microsoft application Client Secret. |
+| `UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID` | Optional | Public Microsoft Client ID returned in `POST /auth/providers` (`native.microsoft.client_id`) and accepted by `POST /auth/native`. Defaults to `UNIAUTH_MICROSOFT_CLIENT_ID` when omitted. |
 | `UNIAUTH_MICROSOFT_NATIVE_CLIENT_IDS` | Optional | Additional comma-separated Microsoft native Client IDs. |
-| `UNIAUTH_GOOGLE_CLIENT_ID` | Optional pair | Google OAuth client ID. |
+| `UNIAUTH_GOOGLE_CLIENT_ID` | Optional pair | Google OAuth Web Client ID, also returned as `native.google.web_client_id`. |
 | `UNIAUTH_GOOGLE_CLIENT_SECRET` | Optional pair | Google OAuth client Secret. |
+| `UNIAUTH_GOOGLE_IOS_CLIENT_ID` | Optional | Public Google iOS Client ID returned as `native.google.ios_client_id` in `POST /auth/providers` and accepted by `POST /auth/native`. |
 | `UNIAUTH_GOOGLE_NATIVE_CLIENT_IDS` | Optional | Additional comma-separated Google native Client IDs. |
 | `UNIAUTH_GITHUB_CLIENT_ID` | Optional pair | GitHub OAuth application Client ID. |
 | `UNIAUTH_GITHUB_CLIENT_SECRET` | Optional pair | GitHub OAuth application Client Secret. |
@@ -38,13 +40,18 @@ omitted. Partial pairs or surrounding credential whitespace fail startup. Omitte
 unavailable in the Console and cannot authorize product requests. Upstream
 Secrets are deployment credentials and are not stored in SQLite.
 
-Native Client ID lists require the corresponding complete provider pair. Empty
-lists are omitted; nonempty lists reject empty entries, surrounding whitespace,
-and duplicates. The primary Client ID is also allowed for native verification
-and may appear in the list. Invalid lists fail startup. These deployment-wide
-audiences apply to `POST /auth/native`; the corresponding App must also allow
-the provider and the selected authentication method. See the
-[native API](api.md#verify-a-native-provider-token).
+Native Client ID variables (`UNIAUTH_GOOGLE_IOS_CLIENT_ID`,
+`UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID`, and the `_NATIVE_CLIENT_IDS` lists)
+require the corresponding complete provider pair and reject surrounding
+whitespace. Empty lists are omitted; nonempty lists reject empty entries,
+surrounding whitespace, and duplicates. Invalid values fail startup. The
+primary Client ID, any configured role-specific native Client ID, and any
+additional native Client IDs form one deduplicated audience set for
+`POST /auth/native`, and the same configuration supplies the public `native`
+Client IDs returned by `POST /auth/providers`. The corresponding App must
+also allow the provider and the selected authentication method. See the
+[provider discovery](api.md#discover-configured-providers) and
+[native verification](api.md#verify-a-native-provider-token) APIs.
 
 The public origin requires HTTPS except for explicitly enabled `localhost` or
 loopback IP development addresses. Product callbacks independently accept HTTP,

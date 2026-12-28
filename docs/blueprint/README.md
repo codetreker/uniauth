@@ -328,8 +328,13 @@ exact request limits, callback errors, and HTTP statuses.
 A product can obtain a Google or Microsoft ID token through a provider's native
 SDK and submit it to `POST /auth/native`. An enabled App uses HTTP Basic when it
 has `secret`, or its App ID when it has `public_native`. The provider must be
-configured and allowed by that App. UniAuth verifies the token against the
-configured provider audiences and returns the normalized identity directly; no
+configured and allowed by that App. `POST /auth/providers` publishes the
+corresponding public native Client IDs (`native.google.web_client_id`,
+optional `native.google.ios_client_id`, and `native.microsoft.client_id`) from
+the same deployment configuration used for audience verification, restricted to
+providers allowed by the App and callers authorized for native verification.
+UniAuth verifies the token against the configured provider audiences and returns
+the normalized identity directly; no
 browser transaction or one-time result is created. The product owns nonce
 creation, validation context, user linking, and session policy. GitHub has no
 native verification endpoint. See the [API reference](../reference/api.md#verify-a-native-provider-token)

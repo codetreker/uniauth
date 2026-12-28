@@ -61,7 +61,7 @@ func (h *Handler) basicApp(ctx context.Context, r *http.Request) (apps.App, erro
 	return h.authenticateApp(ctx, id, secret)
 }
 
-func (h *Handler) publicApp(ctx context.Context, id string) (apps.App, error) {
+func (h *Handler) publicApp(ctx context.Context, id string, allowedMethods ...string) (apps.App, error) {
 	if id == "" || len(id) > 128 || !utf8.ValidString(id) {
 		return apps.App{}, apps.ErrUnauthorized
 	}
@@ -72,7 +72,9 @@ func (h *Handler) publicApp(ctx context.Context, id string) (apps.App, error) {
 	if err != nil {
 		return apps.App{}, err
 	}
-	if !app.Enabled || !slices.Contains(app.AuthMethods, apps.AuthMethodPKCE) {
+	if !app.Enabled || !slices.ContainsFunc(allowedMethods, func(method string) bool {
+		return slices.Contains(app.AuthMethods, method)
+	}) {
 		return apps.App{}, apps.ErrUnauthorized
 	}
 	return app, nil

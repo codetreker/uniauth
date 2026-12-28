@@ -63,7 +63,7 @@ func (h *Handler) verifyNative(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !secretAuthenticated {
-		app, err = h.nativePublicApp(ctx, appID)
+		app, err = h.publicApp(ctx, appID, apps.AuthMethodPublicNative)
 		if h.nativeAppError(w, r, err) {
 			return
 		}
@@ -113,20 +113,6 @@ func (h *Handler) verifyNative(w http.ResponseWriter, r *http.Request) {
 
 func validNativeField(value string, max int) bool {
 	return value != "" && len(value) <= max && utf8.ValidString(value)
-}
-
-func (h *Handler) nativePublicApp(ctx context.Context, id string) (apps.App, error) {
-	app, err := h.apps.Get(ctx, id)
-	if errors.Is(err, apps.ErrNotFound) {
-		return apps.App{}, apps.ErrUnauthorized
-	}
-	if err != nil {
-		return apps.App{}, err
-	}
-	if !app.Enabled || !slices.Contains(app.AuthMethods, apps.AuthMethodPublicNative) {
-		return apps.App{}, apps.ErrUnauthorized
-	}
-	return app, nil
 }
 
 func (h *Handler) nativeAppError(w http.ResponseWriter, r *http.Request, err error) bool {
