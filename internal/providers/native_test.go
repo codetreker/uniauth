@@ -39,6 +39,81 @@ func nativeFixture(t *testing.T, name string) (*fixture, NativeVerifier) {
 	return f, p
 }
 
+func TestNativeConfigSingleSourceOfTruth(t *testing.T) {
+	t.Run("google web and ios", func(t *testing.T) {
+		f := newFixture(t)
+		config := f.config()
+		p, err := newGoogle(context.Background(), config, f.issuer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.NativeConfig(); got != (NativeClientConfig{WebClientID: "client-id"}) {
+			t.Fatalf("google native config without iOS = %#v", got)
+		}
+		config.IOSClientID = "google-ios-client"
+		p, err = newGoogle(context.Background(), config, f.issuer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.NativeConfig(); got != (NativeClientConfig{WebClientID: "client-id", IOSClientID: "google-ios-client"}) {
+			t.Fatalf("google native config with iOS = %#v", got)
+		}
+		f.claims["aud"] = "google-ios-client"
+		if _, err := p.VerifyNative(context.Background(), NativeVerifyRequest{IDToken: nativeToken(t, f), Nonce: "expected-nonce"}); err != nil {
+			t.Fatalf("google iOS client ID was not accepted for native verification: %v", err)
+		}
+	})
+
+	t.Run("microsoft primary and override", func(t *testing.T) {
+		f := newFixture(t)
+		f.claims["iss"] = microsoftIssuerPrefix + microsoftTenant + "/v2.0"
+		config := f.config()
+		p, err := newMicrosoft(context.Background(), config, f.server.URL+"/jwks", oauth2.Endpoint{}, f.server.URL+"/profile", f.server.URL+"/photo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.NativeConfig(); got != (NativeClientConfig{ClientID: "client-id"}) {
+			t.Fatalf("microsoft default native config = %#v", got)
+		}
+		config.NativeClientID = "msft-native-client"
+		p, err = newMicrosoft(context.Background(), config, f.server.URL+"/jwks", oauth2.Endpoint{}, f.server.URL+"/profile", f.server.URL+"/photo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.NativeConfig(); got != (NativeClientConfig{ClientID: "msft-native-client"}) {
+			t.Fatalf("microsoft override native config = %#v", got)
+		}
+		f.claims["aud"] = "msft-native-client"
+		if _, err := p.VerifyNative(context.Background(), NativeVerifyRequest{IDToken: nativeToken(t, f), Nonce: "expected-nonce"}); err != nil {
+			t.Fatalf("microsoft native client ID override was not accepted for verification: %v", err)
+		}
+	})
+
+	t.Run("validation rejects whitespace and mismatched provider fields", func(t *testing.T) {
+		f := newFixture(t)
+		paddedIOS := f.config()
+		paddedIOS.IOSClientID = " ios"
+		if _, err := newGoogle(context.Background(), paddedIOS, f.issuer); err == nil {
+			t.Fatal("padded iOS client ID accepted")
+		}
+		wrongGoogle := f.config()
+		wrongGoogle.NativeClientID = "msft-only"
+		if _, err := newGoogle(context.Background(), wrongGoogle, f.issuer); err == nil {
+			t.Fatal("Microsoft native override accepted on Google")
+		}
+		wrongMicrosoft := f.config()
+		wrongMicrosoft.IOSClientID = "google-only"
+		if _, err := newMicrosoft(context.Background(), wrongMicrosoft, f.server.URL+"/jwks", oauth2.Endpoint{}, f.server.URL+"/profile", f.server.URL+"/photo"); err == nil {
+			t.Fatal("Google iOS client ID accepted on Microsoft")
+		}
+		wrongGitHub := f.config()
+		wrongGitHub.IOSClientID = "google-only"
+		if _, err := NewGitHub(wrongGitHub); err == nil {
+			t.Fatal("iOS client ID accepted on GitHub")
+		}
+	})
+}
+
 func nativeToken(t *testing.T, f *fixture) string {
 	t.Helper()
 	return testMicrosoftToken(t, f.key, "fixture", f.claims)

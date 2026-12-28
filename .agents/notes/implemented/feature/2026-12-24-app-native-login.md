@@ -34,10 +34,17 @@ retains token verification and provider-specific boundaries; HTTP and SDK access
 are now delivered. Products own nonce context, users, links, and sessions.
 
 Deployment configuration follows the selected plan A: additional Google and
-Microsoft native Client IDs require their corresponding primary provider Client
-ID and Secret. Verification accepts the primary ID and the additional IDs as a
-deployment-wide audience set. Empty entries, surrounding whitespace, and
-duplicate additional IDs fail startup. The [API](../../../../docs/reference/api.md)
+Microsoft native Client IDs (`UNIAUTH_GOOGLE_IOS_CLIENT_ID`,
+`UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID`, and the `_NATIVE_CLIENT_IDS` lists)
+require their corresponding primary provider Client ID and Secret. Verification
+accepts the primary ID, any configured role-specific native Client ID, and the
+additional IDs as one deduplicated deployment-wide audience set, and
+`POST /auth/providers` publishes the public native Client IDs (`native`) from
+that same configuration to callers authorized for native verification
+(confidential `secret` or public `public_native`). Public `public_native` Apps
+may call `POST /auth/providers` without `redirect_uri`. Empty list entries,
+surrounding whitespace, and duplicate additional IDs fail startup. The
+[API](../../../../docs/reference/api.md)
 and [configuration](../../../../docs/reference/configuration.md) references own
 the observable request and deployment contracts.
 

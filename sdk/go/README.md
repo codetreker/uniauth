@@ -68,6 +68,24 @@ JSON keys and missing, null, malformed, duplicate, or unknown provider entries
 are protocol errors. Gateway and transport failures remain errors rather
 than becoming an empty slice.
 
+Use `Discover(ctx, redirectURI)` when the product also needs public native
+Client IDs for mobile SDKs:
+
+```go
+discovery, err := client.Discover(ctx, "https://product.example/auth/callback")
+if err != nil {
+    return err
+}
+// discovery.Providers contains available providers.
+// discovery.Native.Google (when non-nil) provides WebClientID and optional IOSClientID.
+// discovery.Native.Microsoft (when non-nil) provides ClientID.
+```
+
+Confidential clients require a registered `redirectURI`; public clients enabled
+for `public_native` may pass an empty `redirectURI`. Native entries are populated
+only for providers allowed by the App when native verification is authorized for
+the caller.
+
 ## Start a browser login
 
 ```go

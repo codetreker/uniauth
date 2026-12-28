@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/codetreker/uniauth/internal/apps"
+	"github.com/codetreker/uniauth/internal/providers"
 )
 
 func (h *Handler) discoverProviders(w http.ResponseWriter, r *http.Request) {
@@ -58,14 +59,15 @@ func (h *Handler) discoverProviders(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusInternalServerError, "internal_error", "Authentication could not be completed.", errors.Join(err, ctx.Err()))
 		return
 	}
-	redirectURI := fields["redirect_uri"]
+	redirectURI, hasRedirectURI := fields["redirect_uri"]
 	_, hasAppID := fields["app_id"]
-	if err != nil || redirectURI == "" || len(redirectURI) > 2048 || !utf8.ValidString(redirectURI) || (secretAuthenticated && hasAppID) || (!secretAuthenticated && !hasAppID) {
+	if err != nil || (secretAuthenticated && (hasAppID || !hasRedirectURI)) || (!secretAuthenticated && !hasAppID) ||
+		(hasRedirectURI && (redirectURI == "" || len(redirectURI) > 2048 || !utf8.ValidString(redirectURI))) {
 		fail(http.StatusBadRequest, "invalid_request", "The provider request is invalid.", err)
 		return
 	}
 	if !secretAuthenticated {
-		app, err = h.publicApp(ctx, fields["app_id"])
+		app, err = h.publicApp(ctx, fields["app_id"], apps.AuthMethodPKCE, apps.AuthMethodPublicNative)
 		if h.ctx.Err() != nil {
 			fail(http.StatusServiceUnavailable, "service_unavailable", "Authentication is unavailable.")
 			return
@@ -83,20 +85,33 @@ func (h *Handler) discoverProviders(w http.ResponseWriter, r *http.Request) {
 	metadata := r.Context().Value(metadataKey{}).(requestMetadata)
 	metadata.appID = app.ID
 	r = r.WithContext(context.WithValue(ctx, metadataKey{}, metadata))
-	if !apps.MatchRedirectURI(app.RedirectURIs, redirectURI) {
+	nativeEnabled := secretAuthenticated || slices.Contains(app.AuthMethods, apps.AuthMethodPublicNative)
+	if hasRedirectURI {
+		if !apps.MatchRedirectURI(app.RedirectURIs, redirectURI) {
+			fail(http.StatusBadRequest, "invalid_request", "The provider request is invalid.")
+			return
+		}
+	} else if !nativeEnabled {
 		fail(http.StatusBadRequest, "invalid_request", "The provider request is invalid.")
 		return
 	}
 	names := make([]string, 0, len(h.providers))
+	native := make(map[string]providers.NativeClientConfig)
 	for _, name := range []string{"microsoft", "google", "github"} {
-		if _, available := h.providers[name]; available && slices.Contains(app.Providers, name) {
+		if provider, available := h.providers[name]; available && slices.Contains(app.Providers, name) {
 			names = append(names, name)
+			if nativeEnabled {
+				if verifier, ok := provider.(providers.NativeVerifier); ok {
+					native[name] = verifier.NativeConfig()
+				}
+			}
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(struct {
-		Providers []string `json:"providers"`
-	}{Providers: names}); err != nil {
+		Providers []string                                `json:"providers"`
+		Native    map[string]providers.NativeClientConfig `json:"native"`
+	}{Providers: names, Native: native}); err != nil {
 		h.log(r, "provider_discovery", "response_write_failed", err)
 		return
 	}

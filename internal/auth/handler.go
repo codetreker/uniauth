@@ -306,7 +306,7 @@ func (h *Handler) retrieve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !secretAuthenticated {
-		app, err = h.publicApp(r.Context(), fields["app_id"])
+		app, err = h.publicApp(r.Context(), fields["app_id"], apps.AuthMethodPKCE)
 		if err != nil {
 			h.resultAppError(w, r, err)
 			return

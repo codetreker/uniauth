@@ -28,6 +28,12 @@ func TestGoNativeAndPublicPKCEAgainstGateway(t *testing.T) {
 				if err != nil || !slices.Equal(available, []uniauth.Provider{uniauth.Google}) {
 					t.Fatalf("discovery: %v %v", available, err)
 				}
+				discovery, err := client.Discover(t.Context(), callback)
+				if err != nil || !slices.Equal(discovery.Providers, []uniauth.Provider{uniauth.Google}) ||
+					discovery.Native.Microsoft != nil || discovery.Native.Google == nil ||
+					discovery.Native.Google.WebClientID != "google-web-client" || discovery.Native.Google.IOSClientID != "google-ios-client" {
+					t.Fatalf("native discovery: %#v %v", discovery, err)
+				}
 			}
 			verifier, err := uniauth.GenerateCodeVerifier()
 			if err != nil {
@@ -60,5 +66,23 @@ func TestGoNativeAndPublicPKCEAgainstGateway(t *testing.T) {
 		assertIdentity(t, identity)
 		_, err = client.VerifyNative(t.Context(), uniauth.NativeVerifyRequest{Provider: uniauth.Google, IDToken: "invalid"})
 		assertAPIError(t, err, http.StatusUnauthorized, "invalid_token")
+	}
+
+	// PKCE-only public client receives empty native config.
+	input.AuthMethods = []string{apps.AuthMethodPKCE}
+	updateDiscoveryApp(t, g, input)
+	discovery, err := public.Discover(t.Context(), input.RedirectURIs[0])
+	if err != nil || !slices.Equal(discovery.Providers, []uniauth.Provider{uniauth.Google}) || discovery.Native.Google != nil || discovery.Native.Microsoft != nil {
+		t.Fatalf("pkce-only public discovery leaked native config: %#v %v", discovery, err)
+	}
+
+	// Native-only public client without callbacks discovers native config with empty redirect URI.
+	input.AuthMethods = []string{apps.AuthMethodPublicNative}
+	input.RedirectURIs = []string{}
+	updateDiscoveryApp(t, g, input)
+	discovery, err = public.Discover(t.Context(), "")
+	if err != nil || !slices.Equal(discovery.Providers, []uniauth.Provider{uniauth.Google}) ||
+		discovery.Native.Google == nil || discovery.Native.Google.WebClientID != "google-web-client" || discovery.Native.Google.IOSClientID != "google-ios-client" {
+		t.Fatalf("native-only public discovery: %#v %v", discovery, err)
 	}
 }

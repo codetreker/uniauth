@@ -77,6 +77,50 @@ func TestNativeClientIDConfiguration(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("google ios client ID", func(t *testing.T) {
+		values := environmentForTest()
+		values["UNIAUTH_GOOGLE_IOS_CLIENT_ID"] = "ios-client"
+		if _, err := LoadConfig(func(name string) string { return values[name] }); err == nil || !strings.Contains(err.Error(), "UNIAUTH_GOOGLE_IOS_CLIENT_ID") {
+			t.Fatalf("accepted without Google credentials: %v", err)
+		}
+		values["UNIAUTH_GOOGLE_CLIENT_ID"] = "web-client"
+		values["UNIAUTH_GOOGLE_CLIENT_SECRET"] = "secret"
+		cfg, err := LoadConfig(func(name string) string { return values[name] })
+		if err != nil || cfg.Google.IOSClientID != "ios-client" {
+			t.Fatalf("loaded Google iOS client ID = %q, err = %v", cfg.Google.IOSClientID, err)
+		}
+		values["UNIAUTH_GOOGLE_IOS_CLIENT_ID"] = " ios-client"
+		if _, err := LoadConfig(func(name string) string { return values[name] }); err == nil || !strings.Contains(err.Error(), "UNIAUTH_GOOGLE_IOS_CLIENT_ID") {
+			t.Fatalf("accepted padded Google iOS client ID: %v", err)
+		}
+		cfg.Microsoft.IOSClientID = "ios-client"
+		if err := cfg.validate(); err == nil || !strings.Contains(err.Error(), "UNIAUTH_MICROSOFT_IOS_CLIENT_ID") {
+			t.Fatalf("accepted iOS client ID on Microsoft: %v", err)
+		}
+	})
+
+	t.Run("microsoft native client ID", func(t *testing.T) {
+		values := environmentForTest()
+		values["UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID"] = "msft-native"
+		if _, err := LoadConfig(func(name string) string { return values[name] }); err == nil || !strings.Contains(err.Error(), "UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID") {
+			t.Fatalf("accepted without Microsoft credentials: %v", err)
+		}
+		values["UNIAUTH_MICROSOFT_CLIENT_ID"] = "msft-primary"
+		values["UNIAUTH_MICROSOFT_CLIENT_SECRET"] = "secret"
+		cfg, err := LoadConfig(func(name string) string { return values[name] })
+		if err != nil || cfg.Microsoft.NativeClientID != "msft-native" {
+			t.Fatalf("loaded Microsoft native client ID = %q, err = %v", cfg.Microsoft.NativeClientID, err)
+		}
+		values["UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID"] = "msft-native "
+		if _, err := LoadConfig(func(name string) string { return values[name] }); err == nil || !strings.Contains(err.Error(), "UNIAUTH_MICROSOFT_NATIVE_CLIENT_ID") {
+			t.Fatalf("accepted padded Microsoft native client ID: %v", err)
+		}
+		cfg.Google.NativeClientID = "msft-native"
+		if err := cfg.validate(); err == nil || !strings.Contains(err.Error(), "UNIAUTH_GOOGLE_NATIVE_CLIENT_ID") {
+			t.Fatalf("accepted native client ID override on Google: %v", err)
+		}
+	})
 }
 
 func TestLoadConfig(t *testing.T) {

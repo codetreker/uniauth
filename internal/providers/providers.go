@@ -55,14 +55,23 @@ type NativeVerifyRequest struct {
 	AccessToken string
 }
 
+type NativeClientConfig struct {
+	ClientID    string `json:"client_id,omitempty"`
+	WebClientID string `json:"web_client_id,omitempty"`
+	IOSClientID string `json:"ios_client_id,omitempty"`
+}
+
 type NativeVerifier interface {
 	VerifyNative(context.Context, NativeVerifyRequest) (Identity, error)
+	NativeConfig() NativeClientConfig
 }
 
 type Config struct {
 	ClientID        string
 	ClientSecret    string
 	RedirectURL     string
+	IOSClientID     string
+	NativeClientID  string
 	NativeClientIDs []string
 	HTTPClient      *http.Client
 }
@@ -83,6 +92,9 @@ func failure(operation string, cause error) error {
 func validateConfig(config Config) error {
 	if config.ClientID == "" || config.ClientSecret == "" {
 		return errors.New("provider client ID and secret are required")
+	}
+	if strings.TrimSpace(config.IOSClientID) != config.IOSClientID || strings.TrimSpace(config.NativeClientID) != config.NativeClientID {
+		return errors.New("native client IDs must not contain surrounding whitespace")
 	}
 	seen := make(map[string]bool, len(config.NativeClientIDs))
 	for _, id := range config.NativeClientIDs {

@@ -888,6 +888,71 @@ test("provider discovery authenticates each client and validates bounded respons
   );
 });
 
+test("discover returns typed native client IDs and validates native schema", async () => {
+  const requests = [];
+  const fetch = async (url, options) => {
+    requests.push({ url, ...options });
+    return jsonResponse(
+      '{"providers":["microsoft","google","github"],"native":{"microsoft":{"client_id":"msft-client"},"google":{"web_client_id":"google-web","ios_client_id":"google-ios"},"future":{"client_id":"ignored"}}}',
+    );
+  };
+  const secretClient = createClient({ ...config, fetch });
+  const publicClient = createClient({
+    baseURL: config.baseURL,
+    appID: config.appID,
+    public: true,
+    fetch,
+  });
+  const callback = "https://product.example/callback";
+  assert.deepEqual(await secretClient.discover(callback), {
+    providers: ["microsoft", "google", "github"],
+    native: {
+      microsoft: { clientID: "msft-client" },
+      google: { webClientID: "google-web", iosClientID: "google-ios" },
+    },
+  });
+  await assert.rejects(secretClient.discover(), TypeError);
+  assert.deepEqual(await publicClient.discover(), {
+    providers: ["microsoft", "google", "github"],
+    native: {
+      microsoft: { clientID: "msft-client" },
+      google: { webClientID: "google-web", iosClientID: "google-ios" },
+    },
+  });
+  assert.deepEqual(JSON.parse(requests[1].body), { app_id: "product" });
+
+  const webOnly = createClient({
+    ...config,
+    fetch: async () =>
+      jsonResponse(
+        '{"providers":["google"],"native":{"google":{"web_client_id":"google-web"}}}',
+      ),
+  });
+  assert.deepEqual(await webOnly.discover(callback), {
+    providers: ["google"],
+    native: { google: { webClientID: "google-web" } },
+  });
+
+  for (const body of [
+    '{"providers":[]}',
+    '{"providers":[],"native":null}',
+    '{"providers":[],"native":[]}',
+    '{"providers":["microsoft"],"native":{"microsoft":null}}',
+    '{"providers":["microsoft"],"native":{"microsoft":{}}}',
+    '{"providers":["microsoft"],"native":{"microsoft":{"client_id":""}}}',
+    '{"providers":["google"],"native":{"google":null}}',
+    '{"providers":["google"],"native":{"google":{}}}',
+    '{"providers":["google"],"native":{"google":{"web_client_id":"w","ios_client_id":""}}}',
+    '{"providers":["google"],"native":{"google":{"web_client_id":"w","ios_client_id":null}}}',
+  ]) {
+    const client = createClient({
+      ...config,
+      fetch: async () => jsonResponse(body),
+    });
+    await assert.rejects(client.discover(callback), ProtocolError);
+  }
+});
+
 test("native verification maps requests and preserves identity and service errors", async () => {
   const requests = [];
   const payload = JSON.stringify({

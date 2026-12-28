@@ -127,7 +127,7 @@ func buildRegistry(ctx context.Context, cfg Config) (map[string]providers.Provid
 		if entry.credentials.ClientID == "" {
 			continue
 		}
-		providerCfg := providers.Config{ClientID: entry.credentials.ClientID, ClientSecret: entry.credentials.ClientSecret, NativeClientIDs: entry.credentials.NativeClientIDs, RedirectURL: strings.TrimSuffix(cfg.PublicURL, "/") + "/auth/callback/" + entry.name, HTTPClient: client}
+		providerCfg := providers.Config{ClientID: entry.credentials.ClientID, ClientSecret: entry.credentials.ClientSecret, IOSClientID: entry.credentials.IOSClientID, NativeClientID: entry.credentials.NativeClientID, NativeClientIDs: entry.credentials.NativeClientIDs, RedirectURL: strings.TrimSuffix(cfg.PublicURL, "/") + "/auth/callback/" + entry.name, HTTPClient: client}
 		var provider providers.Provider
 		var err error
 		switch entry.name {

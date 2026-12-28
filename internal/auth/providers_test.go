@@ -66,13 +66,108 @@ func assertDiscoveryProviders(t *testing.T, response *httptest.ResponseRecorder,
 	if names == nil {
 		names = []string{}
 	}
-	want, err := json.Marshal(map[string][]string{"providers": names})
+	want, err := json.Marshal(struct {
+		Providers []string                                `json:"providers"`
+		Native    map[string]providers.NativeClientConfig `json:"native"`
+	}{Providers: names, Native: map[string]providers.NativeClientConfig{}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if response.Body.String() != string(want)+"\n" {
 		t.Fatalf("discovery = %s, want %s", response.Body, want)
 	}
+}
+
+func TestProviderDiscoveryNativeConfig(t *testing.T) {
+	f := newFixture(t, nil)
+	callback := f.app.App.RedirectURIs[0]
+	microsoft := &nativeProvider{
+		testProvider: &testProvider{name: "microsoft"},
+		native:       providers.NativeClientConfig{ClientID: "msft-public-client"},
+	}
+	google := &nativeProvider{
+		testProvider: f.google,
+		native:       providers.NativeClientConfig{WebClientID: "google-web-client", IOSClientID: "google-ios-client"},
+	}
+	f.h.providers["microsoft"] = microsoft
+	f.h.providers["google"] = google
+	updateDiscoveryApp(t, f, func(input *apps.AppInput) {
+		input.Providers = []string{"microsoft", "google", "github"}
+		input.AuthMethods = []string{apps.AuthMethodSecret, apps.AuthMethodPKCE, apps.AuthMethodPublicNative}
+	})
+
+	type payload struct {
+		Providers []string                                `json:"providers"`
+		Native    map[string]providers.NativeClientConfig `json:"native"`
+	}
+	decode := func(r *http.Request) payload {
+		t.Helper()
+		response := f.discoverRequest(r)
+		if response.Code != http.StatusOK {
+			t.Fatalf("discovery = %d: %s", response.Code, response.Body)
+		}
+		var got payload
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	got := decode(f.providerRequest(strings.NewReader(`{"redirect_uri":"` + callback + `"}`)))
+	if !slices.Equal(got.Providers, []string{"microsoft", "google", "github"}) ||
+		len(got.Native) != 2 ||
+		got.Native["microsoft"] != (providers.NativeClientConfig{ClientID: "msft-public-client"}) ||
+		got.Native["google"] != (providers.NativeClientConfig{WebClientID: "google-web-client", IOSClientID: "google-ios-client"}) {
+		t.Fatalf("confidential native discovery = %#v", got)
+	}
+
+	for _, body := range []string{
+		`{"app_id":"` + f.app.App.ID + `","redirect_uri":"` + callback + `"}`,
+		`{"app_id":"` + f.app.App.ID + `"}`,
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/auth/providers", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		got = decode(r)
+		if !slices.Equal(got.Providers, []string{"microsoft", "google", "github"}) || len(got.Native) != 2 {
+			t.Fatalf("public native discovery (%s) = %#v", body, got)
+		}
+	}
+
+	updateDiscoveryApp(t, f, func(input *apps.AppInput) {
+		input.Providers = []string{"microsoft", "google", "github"}
+		input.AuthMethods = []string{apps.AuthMethodPKCE}
+	})
+	r := httptest.NewRequest(http.MethodPost, "/auth/providers", strings.NewReader(`{"app_id":"`+f.app.App.ID+`","redirect_uri":"`+callback+`"}`))
+	r.Header.Set("Content-Type", "application/json")
+	assertDiscoveryProviders(t, f.discoverRequest(r), "microsoft", "google", "github")
+	r = httptest.NewRequest(http.MethodPost, "/auth/providers", strings.NewReader(`{"app_id":"`+f.app.App.ID+`"}`))
+	r.Header.Set("Content-Type", "application/json")
+	assertCode(t, f.discoverRequest(r), http.StatusBadRequest, "invalid_request")
+
+	google.native.IOSClientID = ""
+	updateDiscoveryApp(t, f, func(input *apps.AppInput) {
+		input.Providers = []string{"google"}
+		input.RedirectURIs = []string{}
+		input.AuthMethods = []string{apps.AuthMethodPublicNative}
+	})
+	r = httptest.NewRequest(http.MethodPost, "/auth/providers", strings.NewReader(`{"app_id":"`+f.app.App.ID+`"}`))
+	r.Header.Set("Content-Type", "application/json")
+	got = decode(r)
+	if !slices.Equal(got.Providers, []string{"google"}) || len(got.Native) != 1 || got.Native["google"] != (providers.NativeClientConfig{WebClientID: "google-web-client"}) {
+		t.Fatalf("native-only public discovery = %#v", got)
+	}
+	r = httptest.NewRequest(http.MethodPost, "/auth/providers", strings.NewReader(`{"app_id":"`+f.app.App.ID+`","redirect_uri":"`+callback+`"}`))
+	r.Header.Set("Content-Type", "application/json")
+	assertCode(t, f.discoverRequest(r), http.StatusBadRequest, "invalid_request")
+
+	updateDiscoveryApp(t, f, func(input *apps.AppInput) {
+		input.Providers = []string{"google"}
+		input.RedirectURIs = []string{callback}
+		input.AuthMethods = []string{apps.AuthMethodSecret}
+	})
+	r = httptest.NewRequest(http.MethodPost, "/auth/providers", strings.NewReader(`{"app_id":"`+f.app.App.ID+`","redirect_uri":"`+callback+`"}`))
+	r.Header.Set("Content-Type", "application/json")
+	assertCode(t, f.discoverRequest(r), http.StatusUnauthorized, "invalid_app")
 }
 
 func TestProviderDiscoveryLiveIntersection(t *testing.T) {

@@ -119,6 +119,11 @@ func requiredString(raw json.RawMessage) (string, error) {
 
 func nativeClients(config Config) []string {
 	clients := []string{config.ClientID}
+	for _, id := range []string{config.IOSClientID, config.NativeClientID} {
+		if id != "" && !slices.Contains(clients, id) {
+			clients = append(clients, id)
+		}
+	}
 	for _, id := range config.NativeClientIDs {
 		if !slices.Contains(clients, id) {
 			clients = append(clients, id)
